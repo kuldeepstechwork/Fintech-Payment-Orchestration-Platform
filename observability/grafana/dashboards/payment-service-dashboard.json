@@ -1,0 +1,171 @@
+{
+  "__inputs": [{"name": "DS_PROMETHEUS", "label": "Prometheus", "type": "datasource", "pluginId": "prometheus"}],
+  "title": "Payment Service — SLA Dashboard",
+  "uid": "payment-service-sla",
+  "description": "Real-time SLA monitoring for Payment Service. Target: 99.99% availability, P99 < 200ms, error rate < 0.1%",
+  "tags": ["payment", "sla", "production"],
+  "timezone": "UTC",
+  "refresh": "30s",
+  "time": {"from": "now-6h", "to": "now"},
+  "panels": [
+    {
+      "id": 1,
+      "title": "🎯 SLA Status",
+      "type": "stat",
+      "gridPos": {"h": 4, "w": 6, "x": 0, "y": 0},
+      "targets": [{
+        "expr": "avg_over_time(up{service=\"payment-service\"}[24h]) * 100",
+        "legendFormat": "Availability %"
+      }],
+      "options": {
+        "colorMode": "background",
+        "thresholds": {
+          "steps": [
+            {"color": "red", "value": null},
+            {"color": "yellow", "value": 99.9},
+            {"color": "green", "value": 99.99}
+          ]
+        }
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percent",
+          "decimals": 4,
+          "mappings": [],
+          "thresholds": {"mode": "absolute", "steps": [{"color": "green", "value": null}, {"color": "red", "value": 80}]}
+        }
+      }
+    },
+    {
+      "id": 2,
+      "title": "P99 Latency (SLA: < 200ms)",
+      "type": "timeseries",
+      "gridPos": {"h": 8, "w": 12, "x": 0, "y": 4},
+      "targets": [
+        {
+          "expr": "histogram_quantile(0.99, rate(http_request_duration_seconds_bucket{service=\"payment-service\"}[5m])) * 1000",
+          "legendFormat": "P99 (ms)"
+        },
+        {
+          "expr": "histogram_quantile(0.95, rate(http_request_duration_seconds_bucket{service=\"payment-service\"}[5m])) * 1000",
+          "legendFormat": "P95 (ms)"
+        },
+        {
+          "expr": "histogram_quantile(0.50, rate(http_request_duration_seconds_bucket{service=\"payment-service\"}[5m])) * 1000",
+          "legendFormat": "P50 (ms)"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ms",
+          "custom": {
+            "lineWidth": 2,
+            "fillOpacity": 10
+          }
+        },
+        "overrides": [{
+          "matcher": {"id": "byName", "options": "P99 (ms)"},
+          "properties": [{"id": "color", "value": {"mode": "fixed", "fixedColor": "red"}}]
+        }]
+      },
+      "options": {
+        "tooltip": {"mode": "multi"},
+        "legend": {"displayMode": "table", "placement": "right", "calcs": ["mean", "max", "lastNotNull"]}
+      },
+      "thresholds": {
+        "mode": "line",
+        "steps": [{"color": "transparent", "value": null}, {"color": "red", "value": 200}]
+      }
+    },
+    {
+      "id": 3,
+      "title": "Transaction Throughput (TPS)",
+      "type": "timeseries",
+      "gridPos": {"h": 8, "w": 12, "x": 12, "y": 4},
+      "targets": [{
+        "expr": "sum(rate(payment_transactions_total[1m]))",
+        "legendFormat": "TPS"
+      }],
+      "fieldConfig": {"defaults": {"unit": "reqps"}}
+    },
+    {
+      "id": 4,
+      "title": "Error Rate by Type",
+      "type": "timeseries",
+      "gridPos": {"h": 8, "w": 12, "x": 0, "y": 12},
+      "targets": [
+        {
+          "expr": "sum by (error_type) (rate(payment_errors_total[5m]))",
+          "legendFormat": "{{error_type}}"
+        }
+      ]
+    },
+    {
+      "id": 5,
+      "title": "Gateway Authorization Rate",
+      "type": "bargauge",
+      "gridPos": {"h": 8, "w": 6, "x": 12, "y": 12},
+      "targets": [{
+        "expr": "sum by (gateway) (rate(payment_authorized_total[5m])) / sum by (gateway) (rate(payment_attempted_total[5m])) * 100",
+        "legendFormat": "{{gateway}}"
+      }],
+      "fieldConfig": {"defaults": {"unit": "percent", "min": 80, "max": 100}}
+    },
+    {
+      "id": 6,
+      "title": "Circuit Breaker State",
+      "type": "stat",
+      "gridPos": {"h": 4, "w": 6, "x": 18, "y": 0},
+      "targets": [{
+        "expr": "payment_gateway_circuit_breaker_state",
+        "legendFormat": "{{gateway}}"
+      }],
+      "options": {
+        "colorMode": "background",
+        "graphMode": "none",
+        "reduceOptions": {"calcs": ["lastNotNull"]},
+        "orientation": "vertical"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "mappings": [
+            {"type": "value", "options": {"0": {"text": "CLOSED ✅", "color": "green"}}},
+            {"type": "value", "options": {"1": {"text": "OPEN 🚨", "color": "red"}}},
+            {"type": "value", "options": {"2": {"text": "HALF_OPEN ⚠️", "color": "yellow"}}}
+          ]
+        }
+      }
+    },
+    {
+      "id": 7,
+      "title": "Kafka Consumer Lag",
+      "type": "timeseries",
+      "gridPos": {"h": 8, "w": 12, "x": 0, "y": 20},
+      "targets": [{
+        "expr": "sum by (topic, group) (kafka_consumer_group_lag)",
+        "legendFormat": "{{group}} — {{topic}}"
+      }],
+      "fieldConfig": {"defaults": {"unit": "short"}}
+    },
+    {
+      "id": 8,
+      "title": "Payment Volume by Status (24h)",
+      "type": "piechart",
+      "gridPos": {"h": 8, "w": 6, "x": 12, "y": 20},
+      "targets": [{
+        "expr": "sum by (status) (increase(payment_status_changes_total[24h]))",
+        "legendFormat": "{{status}}"
+      }]
+    }
+  ],
+  "templating": {
+    "list": [
+      {
+        "name": "environment",
+        "type": "custom",
+        "options": [{"text": "production", "value": "production"}, {"text": "staging", "value": "staging"}],
+        "current": {"text": "production", "value": "production"}
+      }
+    ]
+  }
+}

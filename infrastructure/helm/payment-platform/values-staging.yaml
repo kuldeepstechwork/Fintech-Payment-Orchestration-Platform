@@ -1,0 +1,38 @@
+# Staging overrides — smaller instances, relaxed SLAs
+global:
+  environment: staging
+
+paymentService:
+  replicaCount: 2
+  resources:
+    requests:
+      cpu: "250m"
+      memory: "256Mi"
+    limits:
+      cpu: "500m"
+      memory: "512Mi"
+  podDisruptionBudget:
+    enabled: true
+    minAvailable: 1
+
+merchantService:
+  replicaCount: 1
+
+settlementService:
+  replicaCount: 1
+
+ingress:
+  hosts:
+    - host: api.staging.payment-platform.io
+      paths:
+        - path: /
+          pathType: Prefix
+          service: api-gateway
+          port: 8000
+
+externalSecrets:
+  secrets:
+    paymentService:
+      remoteRef: "staging/payment-service/credentials"
+    apiGateway:
+      remoteRef: "staging/api-gateway/credentials"

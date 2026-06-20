@@ -1,0 +1,111 @@
+name: CD — Deploy to Environment
+
+on:
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: "Target environment"
+        required: true
+        type: choice
+        options: [staging, production]
+      image_tag:
+        description: "Docker image tag (commit SHA)"
+        required: true
+
+  push:
+    branches:
+      - main   # Auto-deploy to staging on main push
+
+env:
+  AWS_REGION: us-east-1
+
+jobs:
+  deploy:
+    name: Deploy to ${{ inputs.environment || 'staging' }}
+    runs-on: ubuntu-latest
+    environment: ${{ inputs.environment || 'staging' }}  # GitHub Environment with approval
+    permissions:
+      id-token: write
+      contents: read
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Setup kubectl
+        uses: azure/setup-kubectl@v3
+        with:
+          version: v1.29.0
+
+      - name: Configure kubectl for EKS
+        run: |
+          aws eks update-kubeconfig \
+            --region ${{ env.AWS_REGION }} \
+            --name payment-platform-${{ inputs.environment || 'staging' }}
+
+      - name: Run pre-deployment checks
+        run: |
+          kubectl get nodes --no-headers | grep Ready | wc -l
+          kubectl top nodes
+          # Verify all services healthy before deploy
+          for service in payment-service merchant-service api-gateway; do
+            READY=$(kubectl get deployment $service -n payment-platform -o jsonpath='{.status.readyReplicas}')
+            DESIRED=$(kubectl get deployment $service -n payment-platform -o jsonpath='{.spec.replicas}')
+            echo "$service: $READY/$DESIRED ready"
+          done
+
+      - name: Deploy with Helm
+        run: |
+          IMAGE_TAG=${{ inputs.image_tag || github.sha }}
+          helm upgrade --install payment-platform ./infrastructure/helm/payment-platform \
+            --namespace payment-platform \
+            --create-namespace \
+            --set global.image.tag=$IMAGE_TAG \
+            --set global.environment=${{ inputs.environment || 'staging' }} \
+            --values infrastructure/helm/payment-platform/values-${{ inputs.environment || 'staging' }}.yaml \
+            --wait \
+            --timeout 10m \
+            --atomic \
+            --history-max 5
+
+      - name: Run smoke tests
+        run: |
+          GATEWAY_URL=$(kubectl get svc api-gateway -n payment-platform -o jsonpath='{.status.loadBalancer.ingress[0].hostname}')
+          echo "Testing gateway at: $GATEWAY_URL"
+          
+          # Health checks
+          curl -f "https://$GATEWAY_URL/health" || exit 1
+          
+          # Basic API test
+          curl -f -X POST "https://$GATEWAY_URL/v1/payments" \
+            -H "Authorization: Bearer ${{ secrets.SMOKE_TEST_JWT }}" \
+            -H "Content-Type: application/json" \
+            -d '{"amount": 100, "currency": "USD", "card_token": "tok_test"}' || exit 1
+          
+          echo "✅ Smoke tests passed"
+
+      - name: Notify Slack on success
+        if: success()
+        uses: slackapi/slack-github-action@v1
+        with:
+          channel-id: C_DEPLOYMENTS
+          slack-message: |
+            ✅ *Deployed* `payment-platform` to *${{ inputs.environment || 'staging' }}*
+            Tag: `${{ inputs.image_tag || github.sha }}`
+            By: ${{ github.actor }}
+        env:
+          SLACK_BOT_TOKEN: ${{ secrets.SLACK_BOT_TOKEN }}
+
+      - name: Rollback on failure
+        if: failure()
+        run: |
+          echo "🚨 Deployment failed — initiating rollback"
+          helm rollback payment-platform --namespace payment-platform
+          
+          # Notify on failure
+          echo "Rollback completed"

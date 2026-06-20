@@ -1,0 +1,117 @@
+groups:
+  - name: payment_service_sla
+    interval: 30s
+    rules:
+      # P99 latency SLA breach
+      - alert: PaymentServiceP99LatencyHigh
+        expr: |
+          histogram_quantile(0.99,
+            rate(http_request_duration_seconds_bucket{
+              service="payment-service",
+              handler=~"/v1/payments.*"
+            }[5m])
+          ) > 0.2
+        for: 2m
+        labels:
+          severity: critical
+          team: payments
+          sla: breached
+        annotations:
+          summary: "Payment Service P99 latency > 200ms SLA"
+          description: "P99 latency is {{ $value | humanizeDuration }} (SLA: 200ms). Pod: {{ $labels.pod }}"
+          runbook: "https://wiki.internal/runbooks/payment-latency"
+          dashboard: "https://grafana.internal/d/payment-service"
+
+      # Error rate SLA breach
+      - alert: PaymentServiceErrorRateHigh
+        expr: |
+          sum(rate(http_requests_total{
+            service="payment-service",
+            status=~"5.."
+          }[5m])) /
+          sum(rate(http_requests_total{service="payment-service"}[5m])) > 0.001
+        for: 1m
+        labels:
+          severity: critical
+          team: payments
+        annotations:
+          summary: "Payment Service error rate > 0.1% SLA"
+          description: "Error rate is {{ $value | humanizePercentage }}"
+          runbook: "https://wiki.internal/runbooks/payment-errors"
+
+      # Gateway circuit breaker open
+      - alert: PaymentGatewayCircuitBreakerOpen
+        expr: payment_gateway_circuit_breaker_state{state="open"} == 1
+        for: 30s
+        labels:
+          severity: critical
+          team: payments
+        annotations:
+          summary: "Circuit breaker OPEN for gateway {{ $labels.gateway }}"
+          description: "Gateway {{ $labels.gateway }} circuit breaker has opened. Traffic being routed to fallback."
+
+      # Availability target
+      - alert: PaymentServiceAvailabilityBelow9999
+        expr: |
+          avg_over_time(
+            up{service="payment-service"}[5m]
+          ) < 0.9999
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Payment service availability below 99.99% SLA"
+
+  - name: kafka_health
+    rules:
+      # High consumer lag — settlement service falling behind
+      - alert: KafkaConsumerLagHigh
+        expr: kafka_consumer_group_lag{topic="payment.events"} > 10000
+        for: 5m
+        labels:
+          severity: warning
+          team: platform
+        annotations:
+          summary: "Kafka consumer lag high on payment.events"
+          description: "Consumer group {{ $labels.group }} has lag {{ $value }} on {{ $labels.topic }}"
+
+      # DLQ messages accumulating
+      - alert: DLQMessagesAccumulating
+        expr: kafka_topic_partition_current_offset{topic=~".*DLQ"} > 0
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Messages accumulating in DLQ topic {{ $labels.topic }}"
+
+  - name: database_health
+    rules:
+      # Connection pool saturation
+      - alert: PostgreSQLConnectionPoolSaturated
+        expr: |
+          pg_stat_database_numbackends{datname="payment_db"} /
+          pg_settings_max_connections > 0.8
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: "PostgreSQL connection pool > 80% utilized"
+
+      # Replication lag
+      - alert: AuroraReplicationLagHigh
+        expr: aws_rds_replica_lag_average > 60
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Aurora read replica lag > 60s"
+
+  - name: redis_health
+    rules:
+      - alert: RedisMemoryHigh
+        expr: redis_memory_used_bytes / redis_memory_max_bytes > 0.85
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Redis memory usage > 85%"

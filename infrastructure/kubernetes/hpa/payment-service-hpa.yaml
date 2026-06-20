@@ -1,0 +1,68 @@
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: payment-service-hpa
+  namespace: payment-platform
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: payment-service
+  minReplicas: 5
+  maxReplicas: 100
+  metrics:
+    # Scale on CPU — proxy for request throughput
+    - type: Resource
+      resource:
+        name: cpu
+        target:
+          type: Utilization
+          averageUtilization: 60
+    # Scale on memory
+    - type: Resource
+      resource:
+        name: memory
+        target:
+          type: Utilization
+          averageUtilization: 70
+    # Scale on custom metric: requests per second
+    - type: Pods
+      pods:
+        metric:
+          name: http_requests_per_second
+        target:
+          type: AverageValue
+          averageValue: "100"
+  behavior:
+    scaleUp:
+      stabilizationWindowSeconds: 30    # React quickly to traffic spikes
+      policies:
+        - type: Pods
+          value: 10
+          periodSeconds: 60             # Add max 10 pods per minute
+    scaleDown:
+      stabilizationWindowSeconds: 300   # Be conservative scaling down
+      policies:
+        - type: Pods
+          value: 2
+          periodSeconds: 60             # Remove max 2 pods per minute
+---
+# KEDA ScaledObject — scale based on Kafka consumer lag
+apiVersion: keda.sh/v1alpha1
+kind: ScaledObject
+metadata:
+  name: settlement-service-kafka-scaler
+  namespace: payment-platform
+spec:
+  scaleTargetRef:
+    name: settlement-service
+  minReplicaCount: 2
+  maxReplicaCount: 50
+  triggers:
+    - type: kafka
+      metadata:
+        bootstrapServers: kafka:9092
+        consumerGroup: settlement-service
+        topic: payment.events
+        lagThreshold: "100"             # Scale when lag > 100 messages per consumer
+        offsetResetPolicy: latest

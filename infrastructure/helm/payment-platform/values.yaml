@@ -1,0 +1,216 @@
+# Default values — override with values-staging.yaml or values-production.yaml
+
+global:
+  environment: production
+  imageRegistry: ""
+  imagePullSecrets: []
+
+# ─── Service toggles ────────────────────────────────────────────────────────
+postgresql:
+  enabled: false  # Production uses Aurora; set true for local dev only
+
+redis:
+  enabled: false  # Production uses ElastiCache
+
+# ─── API Gateway ─────────────────────────────────────────────────────────────
+apiGateway:
+  enabled: true
+  image:
+    repository: your-ecr.dkr.ecr.us-east-1.amazonaws.com/api-gateway
+    tag: "latest"
+    pullPolicy: IfNotPresent
+  replicaCount: 2
+  resources:
+    requests:
+      cpu: "250m"
+      memory: "256Mi"
+    limits:
+      cpu: "1000m"
+      memory: "512Mi"
+  service:
+    type: ClusterIP
+    port: 8000
+  autoscaling:
+    enabled: true
+    minReplicas: 2
+    maxReplicas: 20
+    targetCPUUtilizationPercentage: 60
+  env:
+    JWT_SECRET_KEY: ""  # Injected from ExternalSecret
+    PAYMENT_SERVICE_URL: "http://payment-service:8001"
+    MERCHANT_SERVICE_URL: "http://merchant-service:8002"
+
+# ─── Payment Service ──────────────────────────────────────────────────────────
+paymentService:
+  enabled: true
+  image:
+    repository: your-ecr.dkr.ecr.us-east-1.amazonaws.com/payment-service
+    tag: "latest"
+    pullPolicy: IfNotPresent
+  replicaCount: 4
+  resources:
+    requests:
+      cpu: "500m"
+      memory: "512Mi"
+    limits:
+      cpu: "2000m"
+      memory: "2Gi"
+  service:
+    type: ClusterIP
+    port: 8001
+  autoscaling:
+    enabled: true
+    minReplicas: 4
+    maxReplicas: 50
+    targetCPUUtilizationPercentage: 60
+  podDisruptionBudget:
+    enabled: true
+    minAvailable: 4
+  topologySpreadConstraints:
+    - maxSkew: 1
+      topologyKey: topology.kubernetes.io/zone
+      whenUnsatisfiable: DoNotSchedule
+  env:
+    DATABASE_URL: ""       # From ExternalSecret
+    REDIS_URL: ""          # From ExternalSecret
+    KAFKA_BOOTSTRAP_SERVERS: ""
+    STRIPE_API_KEY: ""     # From ExternalSecret
+    ADYEN_API_KEY: ""      # From ExternalSecret
+
+# ─── Merchant Service ─────────────────────────────────────────────────────────
+merchantService:
+  enabled: true
+  image:
+    repository: your-ecr.dkr.ecr.us-east-1.amazonaws.com/merchant-service
+    tag: "latest"
+  replicaCount: 2
+  resources:
+    requests:
+      cpu: "250m"
+      memory: "256Mi"
+    limits:
+      cpu: "1000m"
+      memory: "512Mi"
+  service:
+    type: ClusterIP
+    port: 8002
+
+# ─── Settlement Service ───────────────────────────────────────────────────────
+settlementService:
+  enabled: true
+  image:
+    repository: your-ecr.dkr.ecr.us-east-1.amazonaws.com/settlement-service
+    tag: "latest"
+  replicaCount: 2
+  resources:
+    requests:
+      cpu: "250m"
+      memory: "256Mi"
+    limits:
+      cpu: "1000m"
+      memory: "1Gi"
+  service:
+    type: ClusterIP
+    port: 8003
+  keda:
+    enabled: true
+    kafkaTopic: "payment.events"
+    consumerGroup: "settlement-service"
+    lagThreshold: "100"
+
+# ─── Notification Service ─────────────────────────────────────────────────────
+notificationService:
+  enabled: true
+  image:
+    repository: your-ecr.dkr.ecr.us-east-1.amazonaws.com/notification-service
+    tag: "latest"
+  replicaCount: 2
+  resources:
+    requests:
+      cpu: "250m"
+      memory: "256Mi"
+    limits:
+      cpu: "500m"
+      memory: "512Mi"
+  service:
+    type: ClusterIP
+    port: 8005
+
+# ─── Audit Service ────────────────────────────────────────────────────────────
+auditService:
+  enabled: true
+  image:
+    repository: your-ecr.dkr.ecr.us-east-1.amazonaws.com/audit-service
+    tag: "latest"
+  replicaCount: 2
+  resources:
+    requests:
+      cpu: "250m"
+      memory: "256Mi"
+    limits:
+      cpu: "500m"
+      memory: "512Mi"
+
+# ─── AI Ops Service ───────────────────────────────────────────────────────────
+aiOpsService:
+  enabled: true
+  image:
+    repository: your-ecr.dkr.ecr.us-east-1.amazonaws.com/ai-ops-service
+    tag: "latest"
+  replicaCount: 1
+  resources:
+    requests:
+      cpu: "500m"
+      memory: "1Gi"
+    limits:
+      cpu: "2000m"
+      memory: "4Gi"
+  env:
+    OPENAI_API_KEY: ""  # From ExternalSecret
+    QDRANT_URL: "http://qdrant:6333"
+
+# ─── Ingress ──────────────────────────────────────────────────────────────────
+ingress:
+  enabled: true
+  className: "nginx"
+  annotations:
+    nginx.ingress.kubernetes.io/ssl-redirect: "true"
+    nginx.ingress.kubernetes.io/use-regex: "true"
+  hosts:
+    - host: api.payment-platform.io
+      paths:
+        - path: /
+          pathType: Prefix
+          service: api-gateway
+          port: 8000
+  tls:
+    - secretName: payment-platform-tls
+      hosts:
+        - api.payment-platform.io
+
+# ─── ServiceAccount & RBAC ───────────────────────────────────────────────────
+serviceAccount:
+  create: true
+  name: "payment-platform"
+  annotations:
+    eks.amazonaws.com/role-arn: ""  # IRSA role ARN
+
+# ─── External Secrets ─────────────────────────────────────────────────────────
+externalSecrets:
+  enabled: true
+  refreshInterval: "1h"
+  secretStore: "aws-secrets-manager"
+  secrets:
+    paymentService:
+      remoteRef: "prod/payment-service/credentials"
+    apiGateway:
+      remoteRef: "prod/api-gateway/credentials"
+
+# ─── Monitoring ───────────────────────────────────────────────────────────────
+monitoring:
+  serviceMonitor:
+    enabled: true
+    interval: "15s"
+    path: "/metrics"
+  prometheusRules:
+    enabled: true

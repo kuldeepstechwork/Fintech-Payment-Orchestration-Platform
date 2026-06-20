@@ -1,0 +1,22 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: kafka-config
+  namespace: payment-platform
+data:
+  bootstrap-servers: "kafka.payment-platform.svc.cluster.local:9092"
+  payment-events-topic: "payment.events"
+  settlement-events-topic: "settlement.events"
+  notification-events-topic: "notification.events"
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: payment-service-config
+  namespace: payment-platform
+data:
+  ENVIRONMENT: "production"
+  LOG_LEVEL: "INFO"
+  RATE_LIMIT_DEFAULT_RPM: "1000"
+  CB_FAILURE_THRESHOLD: "5"
+  CB_TIMEOUT_SECONDS: "60"

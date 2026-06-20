@@ -1,0 +1,30 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: payment-platform
+  labels:
+    name: payment-platform
+    istio-injection: enabled   # Enable Istio sidecar injection for mTLS
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: payment-platform-monitoring
+  labels:
+    name: payment-platform-monitoring
+---
+# Resource quota per namespace — prevents noisy neighbor issues
+apiVersion: v1
+kind: ResourceQuota
+metadata:
+  name: payment-platform-quota
+  namespace: payment-platform
+spec:
+  hard:
+    requests.cpu: "200"
+    requests.memory: 400Gi
+    limits.cpu: "400"
+    limits.memory: 800Gi
+    pods: "500"
+    services: "50"
+    persistentvolumeclaims: "20"
