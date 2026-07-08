@@ -225,7 +225,16 @@ class OpsAgent:
         await self._redis.expire(key, 172800)  # 2 days — comfortably past the UTC day boundary
 
     async def run(self, query: str, session_id: str, complexity: QueryComplexity = "medium") -> str:
-        """Execute the agent with a user query, gated by the daily token budget."""
+        """
+        Execute the agent with a user query, gated by the daily token budget.
+
+        Streams state (rather than a single ainvoke) so that if a node fails
+        partway through — e.g. an OpenAI error after the agent node already
+        spent tokens — the tokens actually spent are still recorded via the
+        finally block. Recording usage only after a full successful run would
+        let real spend go uncounted, and the budget guard bypassed, exactly
+        when OpenAI itself is unstable and retries are most likely.
+        """
         await self._check_budget()
 
         initial_state = AgentState(
@@ -236,6 +245,10 @@ class OpsAgent:
             model=select_model(complexity),
             token_usage=0,
         )
-        result = await self.graph.ainvoke(initial_state)
-        await self._record_usage(result.get("token_usage", 0))
-        return result.get("final_response", result["messages"][-1].content)
+        final_state = initial_state
+        try:
+            async for state in self.graph.astream(initial_state, stream_mode="values"):
+                final_state = state
+            return final_state.get("final_response") or final_state["messages"][-1].content
+        finally:
+            await self._record_usage(final_state.get("token_usage", 0))

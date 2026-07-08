@@ -17,6 +17,7 @@ from app.database import get_db
 from app.redis_client import get_redis
 from app.gateway.router import GatewayRouter
 from app.services.fraud_service import FraudServiceClient
+from app.events.schema_registry import get_schema_registry
 from app.saga.payment_saga import PaymentSagaOrchestrator, PaymentDeclinedError, FraudRejectedError, GatewayTimeoutError, PaymentTimeoutError
 from app.models.payment import Payment
 from app.config import Settings
@@ -135,6 +136,7 @@ async def create_payment(
             fraud_client=FraudServiceClient(base_url=settings.FRAUD_SERVICE_URL),
             session=db,
             redis=redis,
+            schema_registry=get_schema_registry(),
         )
         try:
             payment = await saga.execute(

@@ -5,7 +5,9 @@ Implements the 5-step payment saga with:
 - Overall 25-second timeout (prevents DB connection pool exhaustion)
 - 100ms fraud check timeout with fail-open behavior
 - 10-second timeout per gateway step
-- Compensating transactions (void on capture failure)
+- Compensating transactions (void on capture failure, or on any unexpected
+  error once a gateway authorization may have already happened)
+- One fallback-gateway retry when the primary gateway's circuit breaker is open
 - Structured observability
 
 Saga steps:
@@ -13,22 +15,37 @@ Saga steps:
 2. Fraud check (async with timeout, fail-open)
 3. Select gateway (routing score algorithm)
 4. Authorize payment (-> AUTHORIZED), emit PaymentAuthorized
-5. Capture payment (AUTHORIZED -> CAPTURED), emit PaymentCaptured
+5. Capture payment (AUTHORIZED -> CAPTURED), emit PaymentCaptured — skipped
+   when the caller requested capture_method="manual"; the payment is left
+   AUTHORIZED for a later call to the dedicated capture endpoint.
 
 Compensation:
 - If capture fails after successful authorize: void the authorization, then fail
+- If an unclassified error happens during/after authorize and a gateway
+  authorization may already exist: best-effort void, then fail
 
 Outbox: every state transition writes an OutboxEvent row in the same DB
-transaction as the payment update (Transactional Outbox pattern). Event types
-with an external consumer contract (Initiated/Authorized/Captured/Failed) are
-translated to their canonical schema and validated against the schema
-registry before being written — see _persist_events / _to_canonical_event.
+transaction as the payment update (Transactional Outbox pattern), using the
+platform's existing internal event contract (event_type names and payload
+shape, matching services/shared/events/payment_events.py) — this is what
+notification-service/settlement-service/audit-service already consume.
+Events with an external schema contract are additionally validated (not
+published in a different shape — see _persist_events) against the schema
+registry before being written; a payload that fails validation is dropped
+and logged instead of reaching consumers (Finding 7.3).
+
+Failure durability: _fail_payment explicitly commits once it has recorded a
+FAILED status and PaymentFailed event. Every failure path re-raises a domain
+exception so the caller gets a clear error, and that exception unwinds
+through Depends(get_db)'s rollback-on-exception handling — without an
+explicit commit here, the FAILED record itself would be rolled back along
+with everything else, leaving no trace the payment was ever attempted.
 """
 import asyncio
 import time
 from datetime import datetime
 from uuid import UUID
-from typing import Optional
+from typing import Optional, Tuple
 import structlog
 from opentelemetry import trace
 
@@ -46,10 +63,13 @@ tracer = trace.get_tracer(__name__)
 SAGA_TIMEOUT_SECONDS = 25.0
 FRAUD_CHECK_TIMEOUT_SECONDS = 0.100   # 100ms hard limit
 GATEWAY_STEP_TIMEOUT_SECONDS = 10.0
+VOID_TIMEOUT_SECONDS = 5.0
 
-# Internal PaymentAggregate event_type -> canonical schema-registry event name.
-# Internal event types with no entry here (e.g. PAYMENT_PENDING) are written
-# to the outbox as-is, unvalidated — same behavior as before schema enforcement.
+# Internal PaymentAggregate event_type -> canonical schema-registry event name,
+# used ONLY to pick which JSON schema to validate a payload's shape against.
+# The outbox row itself always keeps the internal event_type/payload — that's
+# the contract downstream consumers (notification-service et al) depend on.
+# Internal event types with no entry here (e.g. PAYMENT_PENDING) skip validation.
 CANONICAL_EVENT_TYPE = {
     "PAYMENT_INITIATING": "PaymentInitiated",
     "PAYMENT_AUTHORIZED": "PaymentAuthorized",
@@ -162,45 +182,26 @@ class PaymentSagaOrchestrator:
                 payment_id=str(payment_id),
             )
 
-        # Step 4: Authorize
-        authorization_id: Optional[str] = None
-        try:
-            async with asyncio.timeout(GATEWAY_STEP_TIMEOUT_SECONDS):
-                with tracer.start_as_current_span("saga.authorize") as span:
-                    span.set_attribute("gateway.name", gateway)
-                    authorization_id = await self._authorize(payment, gateway, payment_data)
-                    logger.info(
-                        "saga_step_complete",
-                        step="authorize",
-                        authorization_id=authorization_id,
-                        gateway=gateway,
-                        payment_id=str(payment_id),
-                    )
-        except asyncio.TimeoutError:
-            logger.error(
-                "saga_authorize_timeout",
-                payment_id=str(payment_id),
-                gateway=gateway,
-                timeout_seconds=GATEWAY_STEP_TIMEOUT_SECONDS,
-            )
-            await self._fail_payment(
-                payment_id,
-                "AUTHORIZE_TIMEOUT",
-                f"Gateway {gateway} authorization timed out",
-            )
-            raise GatewayTimeoutError(f"Authorization timed out for gateway {gateway}")
-        except (GatewayPermanentError, CircuitBreakerOpen) as auth_error:
-            logger.error(
-                "saga_authorize_declined",
-                payment_id=str(payment_id),
-                gateway=gateway,
-                error=str(auth_error),
-                error_type=type(auth_error).__name__,
-            )
-            await self._fail_payment(payment_id, "AUTHORIZE_DECLINED", str(auth_error))
-            raise PaymentDeclinedError(str(auth_error))
+        # Step 4: Authorize (falls back to one alternate gateway if the
+        # primary's circuit breaker is open; compensates best-effort on any
+        # unclassified error in case the gateway actually authorized the card)
+        authorization_id, gateway = await self._authorize_with_fallback(
+            payment, gateway, payment_data, payment_id
+        )
 
-        # Step 5: Capture (with compensation on failure)
+        # Step 5: Capture — skipped for capture_method="manual"; the payment
+        # is left AUTHORIZED for a later call to the dedicated capture endpoint.
+        if payment_data.get("capture_method", "automatic") != "automatic":
+            duration = time.monotonic() - saga_start
+            logger.info(
+                "saga_completed_authorization_only",
+                payment_id=str(payment_id),
+                total_duration_ms=round(duration * 1000, 2),
+                gateway=gateway,
+                authorization_id=authorization_id,
+            )
+            return payment
+
         try:
             async with asyncio.timeout(GATEWAY_STEP_TIMEOUT_SECONDS):
                 with tracer.start_as_current_span("saga.capture") as span:
@@ -226,27 +227,152 @@ class PaymentSagaOrchestrator:
                 error=str(capture_error),
                 error_type=type(capture_error).__name__,
             )
-            try:
-                async with asyncio.timeout(5.0):
-                    await self._void_authorization(gateway, authorization_id)
-                    logger.info(
-                        "compensation_void_successful",
-                        authorization_id=authorization_id,
-                        payment_id=str(payment_id),
-                    )
-            except Exception as void_error:
-                logger.error(
-                    "compensation_void_failed",
-                    authorization_id=authorization_id,
-                    payment_id=str(payment_id),
-                    error=str(void_error),
-                    error_type=type(void_error).__name__,
-                )
-                # Void failed — need manual intervention; flag for ops team
-                await self._flag_for_manual_void(payment_id, authorization_id)
-
+            await self._void_with_flag(payment_id, gateway, authorization_id)
             await self._fail_payment(payment_id, "CAPTURE_FAILED", str(capture_error))
             raise
+
+    async def _authorize_with_fallback(
+        self, payment: Payment, gateway: str, payment_data: dict, payment_id: UUID
+    ) -> Tuple[str, str]:
+        """
+        Attempt authorization against `gateway`. If its circuit breaker is
+        open, retry once against the next-best healthy gateway (excluding
+        the failed one) before giving up — a single-gateway outage should
+        not fail payments outright while a healthy alternate exists. A
+        declined card (GatewayPermanentError) is never retried on a
+        different gateway: a decline is about the card, not the gateway.
+        """
+        try:
+            return await self._authorize_step(payment, gateway, payment_data, payment_id)
+        except CircuitBreakerOpen:
+            logger.warning(
+                "saga_authorize_circuit_open_trying_fallback",
+                gateway=gateway,
+                payment_id=str(payment_id),
+            )
+            try:
+                fallback_gateway = await self._router.select_gateway(
+                    currency=payment_data["currency"],
+                    amount=payment_data["amount"],
+                    card_brand=payment_data.get("card_brand"),
+                    merchant_id=payment_data["merchant_id"],
+                    exclude=[gateway],
+                )
+            except ValueError as no_gateway_error:
+                await self._fail_payment(payment_id, "NO_GATEWAY_AVAILABLE", str(no_gateway_error))
+                raise PaymentDeclinedError(str(no_gateway_error))
+
+            return await self._authorize_step(payment, fallback_gateway, payment_data, payment_id)
+
+    async def _authorize_step(
+        self, payment: Payment, gateway: str, payment_data: dict, payment_id: UUID
+    ) -> Tuple[str, str]:
+        """One authorize attempt against a specific gateway, with full error handling.
+
+        CircuitBreakerOpen is intentionally allowed to propagate uncaught —
+        the caller (_authorize_with_fallback) is responsible for retrying it
+        against a different gateway. Every other outcome is terminal here.
+        """
+        try:
+            async with asyncio.timeout(GATEWAY_STEP_TIMEOUT_SECONDS):
+                with tracer.start_as_current_span("saga.authorize") as span:
+                    span.set_attribute("gateway.name", gateway)
+                    authorization_id = await self._authorize(payment, gateway, payment_data)
+                    logger.info(
+                        "saga_step_complete",
+                        step="authorize",
+                        authorization_id=authorization_id,
+                        gateway=gateway,
+                        payment_id=str(payment_id),
+                    )
+                    return authorization_id, gateway
+        except asyncio.TimeoutError:
+            logger.error(
+                "saga_authorize_timeout",
+                payment_id=str(payment_id),
+                gateway=gateway,
+                timeout_seconds=GATEWAY_STEP_TIMEOUT_SECONDS,
+            )
+            await self._fail_payment(
+                payment_id,
+                "AUTHORIZE_TIMEOUT",
+                f"Gateway {gateway} authorization timed out",
+            )
+            raise GatewayTimeoutError(f"Authorization timed out for gateway {gateway}")
+        except GatewayPermanentError as decline_error:
+            logger.error(
+                "saga_authorize_declined",
+                payment_id=str(payment_id),
+                gateway=gateway,
+                error=str(decline_error),
+            )
+            await self._fail_payment(payment_id, "AUTHORIZE_DECLINED", str(decline_error))
+            raise PaymentDeclinedError(str(decline_error))
+        except ValueError as unsupported_gateway_error:
+            # select_gateway picked a gateway with no adapter implementation
+            # (e.g. present in cost tables but not yet integrated) — fail the
+            # payment cleanly instead of an uncaught crash.
+            logger.error(
+                "saga_authorize_unsupported_gateway",
+                payment_id=str(payment_id),
+                gateway=gateway,
+                error=str(unsupported_gateway_error),
+            )
+            await self._fail_payment(payment_id, "GATEWAY_NOT_SUPPORTED", str(unsupported_gateway_error))
+            raise PaymentDeclinedError(str(unsupported_gateway_error))
+        except CircuitBreakerOpen:
+            raise  # handled by _authorize_with_fallback
+        except Exception as unexpected_error:
+            # Unknown failure during/after the gateway call — we can't be
+            # sure whether the gateway actually authorized the card. If it
+            # did (payment.gateway_payment_id got set before the failure),
+            # attempt to void it rather than leaving a live, untracked
+            # authorization with no compensation attempted.
+            logger.error(
+                "saga_authorize_unexpected_error",
+                payment_id=str(payment_id),
+                gateway=gateway,
+                error=str(unexpected_error),
+                error_type=type(unexpected_error).__name__,
+            )
+            if payment.gateway_payment_id:
+                await self._void_with_flag(payment_id, gateway, payment.gateway_payment_id)
+            await self._fail_payment(payment_id, "AUTHORIZE_ERROR", str(unexpected_error))
+            raise PaymentDeclinedError(str(unexpected_error))
+
+    async def _void_with_flag(self, payment_id: UUID, gateway: str, authorization_id: str) -> None:
+        """Best-effort void; flags for manual ops intervention if the void itself fails."""
+        try:
+            async with asyncio.timeout(VOID_TIMEOUT_SECONDS):
+                await self._void_authorization(gateway, authorization_id)
+                logger.info(
+                    "compensation_void_successful",
+                    authorization_id=authorization_id,
+                    payment_id=str(payment_id),
+                )
+        except asyncio.CancelledError:
+            # The outer saga timeout fired while this void was in flight.
+            # Flag for manual intervention, then re-raise so the outer
+            # asyncio.timeout() still observes its own cancellation correctly
+            # — swallowing it here would make the outer timeout hang.
+            logger.critical(
+                "MANUAL_INTERVENTION_REQUIRED",
+                payment_id=str(payment_id),
+                authorization_id=authorization_id,
+                action="void_authorization_manually",
+                reason="void_interrupted_by_saga_timeout",
+            )
+            await self._flag_for_manual_void(payment_id, authorization_id)
+            raise
+        except Exception as void_error:
+            logger.error(
+                "compensation_void_failed",
+                authorization_id=authorization_id,
+                payment_id=str(payment_id),
+                error=str(void_error),
+                error_type=type(void_error).__name__,
+            )
+            await self._flag_for_manual_void(payment_id, authorization_id)
 
     async def _fraud_check_with_timeout(self, payment: Payment) -> bool:
         """
@@ -369,7 +495,16 @@ class PaymentSagaOrchestrator:
     async def _fail_payment(
         self, payment_id: UUID, reason: str, message: str
     ) -> None:
-        """Set payment to FAILED state and emit a PaymentFailed outbox event."""
+        """
+        Set payment to FAILED state, emit a PaymentFailed outbox event, and
+        commit immediately. This method is always called right before the
+        saga raises a domain exception (FraudRejectedError, PaymentDeclinedError,
+        etc.) to signal the failure to the caller — and that exception
+        unwinds through Depends(get_db)'s rollback-on-exception handling. The
+        explicit commit here is what makes the FAILED record durable despite
+        the rollback that follows; without it the failure would leave no
+        trace in the database at all.
+        """
         payment = await self._session.get(Payment, payment_id)
         if payment is None:
             logger.error("fail_payment_target_not_found", payment_id=str(payment_id))
@@ -395,6 +530,9 @@ class PaymentSagaOrchestrator:
                 payment_id=str(payment_id),
                 current_status=payment.status,
             )
+            return
+
+        await self._session.commit()
 
     async def _flag_for_fraud_review(
         self, payment_id: UUID, reason: str
@@ -420,40 +558,50 @@ class PaymentSagaOrchestrator:
     async def _persist_events(self, events: list, payment: Payment) -> None:
         """
         Write PaymentAggregate-collected events as OutboxEvent rows in the
-        current DB transaction. Event types with an external consumer
-        contract are translated to their canonical schema and validated
-        against the schema registry first (Finding 7.3) — a producer-side
-        schema break is logged immediately rather than silently reaching
-        settlement-service/notification-service/audit-service downstream.
+        current DB transaction, using the platform's existing internal event
+        contract (event_type name and payload shape) — the same contract
+        notification-service/settlement-service/audit-service already
+        consume (see services/shared/events/payment_events.py).
+
+        Event types with an external schema contract are additionally
+        validated: a *separate*, canonically-shaped payload is built from the
+        Payment row and checked against the registered JSON schema purely as
+        a producer-side correctness gate (Finding 7.3). If validation fails,
+        the event is dropped (not published in either shape) and logged at
+        CRITICAL — a schema break is caught immediately instead of silently
+        reaching consumers, without changing what a *valid* event looks like
+        on the wire.
         """
         for evt in events:
-            canonical_type = CANONICAL_EVENT_TYPE.get(evt["event_type"])
+            internal_type = evt["event_type"]
+            canonical_type = CANONICAL_EVENT_TYPE.get(internal_type)
+
             if canonical_type:
-                payload = self._to_canonical_payload(canonical_type, evt, payment)
-                valid = self._schema_registry.validate_event(canonical_type, payload)
+                canonical_payload = self._to_canonical_payload(canonical_type, evt, payment)
+                valid = self._schema_registry.validate_event(canonical_type, canonical_payload)
                 if not valid:
-                    logger.error(
-                        "outbox_event_failed_schema_validation",
-                        event_type=canonical_type,
+                    logger.critical(
+                        "outbox_event_failed_schema_validation_dropped",
+                        event_type=internal_type,
+                        canonical_type=canonical_type,
                         payment_id=str(payment.id),
                     )
-                event_type = canonical_type
-            else:
-                payload = evt["payload"]
-                event_type = evt["event_type"]
+                    continue
 
             self._session.add(OutboxEvent(
                 aggregate_id=payment.id,
                 aggregate_type="Payment",
-                event_type=event_type,
-                payload=payload,
+                event_type=internal_type,
+                payload=evt["payload"],
             ))
 
         if events:
             await self._session.flush()
 
     def _to_canonical_payload(self, canonical_type: str, evt: dict, payment: Payment) -> dict:
-        """Build a payload matching PAYMENT_EVENT_SCHEMAS[canonical_type] exactly (additionalProperties: false)."""
+        """Build a payload matching PAYMENT_EVENT_SCHEMAS[canonical_type] exactly
+        (additionalProperties: false) — used only for schema validation, not
+        for what's actually published. See _persist_events."""
         if canonical_type == "PaymentInitiated":
             return {
                 "payment_id": str(payment.id),

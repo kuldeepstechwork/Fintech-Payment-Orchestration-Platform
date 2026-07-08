@@ -2,9 +2,12 @@
 AWS Glue Schema Registry client for Kafka event schema governance.
 
 Local adaptation of services/shared/kafka/schema_registry_client.py — see
-CLAUDE.md / ARCHITECTURE_REVIEW.md follow-up note on why payment-service
+CLAUDE.md's "Multi-tenancy"-adjacent architecture notes on why payment-service
 carries its own copy instead of importing the shared package (Docker build
-context for each service does not include services/shared).
+context for each service does not include services/shared). Validated
+payloads are canonically-shaped for the schema check only — the outbox event
+actually published keeps the platform's existing internal payload shape (see
+app/saga/payment_saga.py's _persist_events for why).
 
 Responsibilities:
 - Validate outbox event payloads against their registered JSON schema before
@@ -246,3 +249,20 @@ class GlueSchemaRegistryClient:
             logger.debug("using_local_schema", event_type=event_type)
             return local
         return None
+
+
+# Process-lifetime singleton — constructing GlueSchemaRegistryClient calls
+# boto3.client("glue", ...), which resolves the AWS credential/config chain
+# (reads ~/.aws/config, env vars, botocore service-model JSON) via blocking
+# file I/O. Building this once at startup (see app/main.py's lifespan) avoids
+# paying that cost on every payment request.
+_schema_registry: Optional[GlueSchemaRegistryClient] = None
+
+
+def init_schema_registry(registry_name: str, region_name: str = "us-east-1") -> None:
+    global _schema_registry
+    _schema_registry = GlueSchemaRegistryClient(registry_name=registry_name, region_name=region_name)
+
+
+def get_schema_registry() -> Optional[GlueSchemaRegistryClient]:
+    return _schema_registry

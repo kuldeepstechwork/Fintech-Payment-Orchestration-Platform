@@ -26,8 +26,8 @@ from sqlalchemy import text
 from redis.asyncio import Redis
 import structlog
 
-from ..database import get_db, get_read_db
-from ..cache import get_redis
+from ..database import get_db
+from ..redis_client import get_redis
 
 logger = structlog.get_logger()
 router = APIRouter(tags=["health"])
@@ -52,7 +52,6 @@ async def liveness():
 @router.get("/health/ready")
 async def readiness(
     db: AsyncSession = Depends(get_db),
-    read_db: AsyncSession = Depends(get_read_db),
     redis: Redis = Depends(get_redis),
 ):
     """
@@ -60,6 +59,10 @@ async def readiness(
 
     Returns 503 if any dependency is unhealthy.
     Kubernetes removes the pod from the ALB target group on 503.
+
+    NOTE: no read-replica check — Settings only configures a single
+    DATABASE_URL (see app/config.py, app/database.py); there is no separate
+    replica connection to check against. Add one here if/when that changes.
     """
     checks: Dict[str, str] = {}
 
@@ -70,14 +73,6 @@ async def readiness(
     except Exception as e:
         checks["database_primary"] = f"error: {type(e).__name__}"
         logger.error("readiness_check_failed", component="database_primary", error=str(e))
-
-    # Check read replica
-    try:
-        await asyncio.wait_for(read_db.execute(text("SELECT 1")), timeout=2.0)
-        checks["database_replica"] = "ok"
-    except Exception as e:
-        checks["database_replica"] = f"error: {type(e).__name__}"
-        logger.warning("readiness_check_failed", component="database_replica", error=str(e))
 
     # Check Redis
     try:

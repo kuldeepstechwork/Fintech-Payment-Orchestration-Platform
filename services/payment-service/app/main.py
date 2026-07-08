@@ -14,6 +14,7 @@ from app.config import Settings
 from app.database import init_db, get_db
 from app.redis_client import init_redis, get_redis
 from app.middleware.tenant import TenantMiddleware
+from app.events.schema_registry import init_schema_registry
 from app.routes import payments, refunds, captures
 
 logger = structlog.get_logger(__name__)
@@ -25,6 +26,10 @@ async def lifespan(app: FastAPI):
     logger.info("payment_service_starting", version=settings.VERSION)
     await init_db()
     await init_redis()
+    init_schema_registry(
+        registry_name=settings.SCHEMA_REGISTRY_NAME or f"{settings.ENVIRONMENT}-payment-events-registry",
+        region_name=settings.SCHEMA_REGISTRY_REGION,
+    )
     logger.info("payment_service_ready")
     yield
     logger.info("payment_service_shutting_down")

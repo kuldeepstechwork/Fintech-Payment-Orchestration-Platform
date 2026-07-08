@@ -17,7 +17,10 @@ logger = structlog.get_logger(__name__)
 GATEWAY_BASE_COSTS = {
     "stripe": {"fee_percent": 0.029, "fee_fixed": 30},      # 2.9% + $0.30
     "adyen": {"fee_percent": 0.022, "fee_fixed": 10},        # 2.2% + $0.10
-    "braintree": {"fee_percent": 0.029, "fee_fixed": 30},    # 2.9% + $0.30
+    # NOTE: braintree deliberately excluded — app/gateway/adapters.py has no
+    # BraintreeAdapter yet (get_gateway_adapter() only knows stripe/adyen).
+    # Routing traffic to a gateway with no adapter always fails and skews
+    # scoring for no benefit. Add it back here once BraintreeAdapter exists.
 }
 
 
