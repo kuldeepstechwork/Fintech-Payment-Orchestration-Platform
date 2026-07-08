@@ -9,15 +9,16 @@ WHY HMAC-SHA256: Uses a secret key from AWS Secrets Manager.
 Without the key, the fingerprint cannot be reversed even with rainbow tables.
 The key must be rotated annually (see key_version support below).
 """
+
 import hmac
 import hashlib
 import base64
 import os
-import secrets
 from typing import Optional
 import structlog
 
 logger = structlog.get_logger()
+
 
 def _get_hmac_key(key_version: int = 1) -> bytes:
     """
@@ -55,7 +56,9 @@ def generate_card_fingerprint(pan: str, key_version: int = 1) -> str:
     return mac.hexdigest()
 
 
-def generate_card_fingerprint_with_version(pan: str, key_version: int = 1) -> tuple[str, int]:
+def generate_card_fingerprint_with_version(
+    pan: str, key_version: int = 1
+) -> tuple[str, int]:
     """
     Returns (fingerprint, key_version) for storage with version tracking.
     Enables key rotation without invalidating all existing fingerprints.
@@ -64,7 +67,9 @@ def generate_card_fingerprint_with_version(pan: str, key_version: int = 1) -> tu
     return fingerprint, key_version
 
 
-def verify_card_fingerprint(pan: str, expected_fingerprint: str, key_version: int = 1) -> bool:
+def verify_card_fingerprint(
+    pan: str, expected_fingerprint: str, key_version: int = 1
+) -> bool:
     """
     Constant-time comparison to prevent timing attacks.
 
@@ -92,7 +97,8 @@ def rotate_fingerprint(
     Returns new fingerprint if old verified, None otherwise.
     """
     if not verify_card_fingerprint(pan, old_fingerprint, old_key_version):
-        logger.warning("fingerprint_rotation_verification_failed",
-                       old_key_version=old_key_version)
+        logger.warning(
+            "fingerprint_rotation_verification_failed", old_key_version=old_key_version
+        )
         return None
     return generate_card_fingerprint(pan, new_key_version)

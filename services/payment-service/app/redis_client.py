@@ -1,4 +1,5 @@
 """Redis client setup with connection pooling."""
+
 import redis.asyncio as aioredis
 from app.config import Settings
 

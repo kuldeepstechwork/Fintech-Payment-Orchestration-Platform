@@ -2,20 +2,24 @@
 Audit log model — append-only, never modified.
 PostgreSQL RLS + trigger enforces immutability at DB level.
 """
+
 from uuid import uuid4
 from datetime import datetime
-from sqlalchemy import Column, String, DateTime, JSON, Index, event
+from sqlalchemy import Column, String, DateTime, JSON, Index
 from sqlalchemy.dialects.postgresql import UUID as PGUUID
 from sqlalchemy.orm import DeclarativeBase
 
+
 class Base(DeclarativeBase):
     pass
+
 
 class AuditLog(Base):
     """
     Immutable audit record. One row per domain event.
     Partitioned by created_at (monthly) for retention management.
     """
+
     __tablename__ = "audit_logs"
 
     id = Column(PGUUID(as_uuid=True), primary_key=True, default=uuid4)
@@ -25,7 +29,7 @@ class AuditLog(Base):
     aggregate_type = Column(String(50), nullable=False)
     tenant_id = Column(String(50), nullable=False)
     merchant_id = Column(PGUUID(as_uuid=True), nullable=True)
-    actor_id = Column(String(255), nullable=True)   # User or service that caused event
+    actor_id = Column(String(255), nullable=True)  # User or service that caused event
     actor_type = Column(String(50), nullable=True)  # "merchant", "service", "admin"
     ip_address = Column(String(45), nullable=True)  # IPv6 compatible
     payload = Column(JSON, nullable=False)

@@ -41,6 +41,7 @@ through Depends(get_db)'s rollback-on-exception handling — without an
 explicit commit here, the FAILED record itself would be rolled back along
 with everything else, leaving no trace the payment was ever attempted.
 """
+
 import asyncio
 import time
 from datetime import datetime
@@ -61,7 +62,7 @@ logger = structlog.get_logger()
 tracer = trace.get_tracer(__name__)
 
 SAGA_TIMEOUT_SECONDS = 25.0
-FRAUD_CHECK_TIMEOUT_SECONDS = 0.100   # 100ms hard limit
+FRAUD_CHECK_TIMEOUT_SECONDS = 0.100  # 100ms hard limit
 GATEWAY_STEP_TIMEOUT_SECONDS = 10.0
 VOID_TIMEOUT_SECONDS = 5.0
 
@@ -93,7 +94,8 @@ class PaymentSagaOrchestrator:
         self._redis = redis
         settings = Settings()
         self._schema_registry = schema_registry or GlueSchemaRegistryClient(
-            registry_name=settings.SCHEMA_REGISTRY_NAME or f"{settings.ENVIRONMENT}-payment-events-registry",
+            registry_name=settings.SCHEMA_REGISTRY_NAME
+            or f"{settings.ENVIRONMENT}-payment-events-registry",
             region_name=settings.SCHEMA_REGISTRY_REGION,
         )
         self._settings = settings
@@ -243,7 +245,9 @@ class PaymentSagaOrchestrator:
         different gateway: a decline is about the card, not the gateway.
         """
         try:
-            return await self._authorize_step(payment, gateway, payment_data, payment_id)
+            return await self._authorize_step(
+                payment, gateway, payment_data, payment_id
+            )
         except CircuitBreakerOpen:
             logger.warning(
                 "saga_authorize_circuit_open_trying_fallback",
@@ -259,10 +263,14 @@ class PaymentSagaOrchestrator:
                     exclude=[gateway],
                 )
             except ValueError as no_gateway_error:
-                await self._fail_payment(payment_id, "NO_GATEWAY_AVAILABLE", str(no_gateway_error))
+                await self._fail_payment(
+                    payment_id, "NO_GATEWAY_AVAILABLE", str(no_gateway_error)
+                )
                 raise PaymentDeclinedError(str(no_gateway_error))
 
-            return await self._authorize_step(payment, fallback_gateway, payment_data, payment_id)
+            return await self._authorize_step(
+                payment, fallback_gateway, payment_data, payment_id
+            )
 
     async def _authorize_step(
         self, payment: Payment, gateway: str, payment_data: dict, payment_id: UUID
@@ -277,7 +285,9 @@ class PaymentSagaOrchestrator:
             async with asyncio.timeout(GATEWAY_STEP_TIMEOUT_SECONDS):
                 with tracer.start_as_current_span("saga.authorize") as span:
                     span.set_attribute("gateway.name", gateway)
-                    authorization_id = await self._authorize(payment, gateway, payment_data)
+                    authorization_id = await self._authorize(
+                        payment, gateway, payment_data
+                    )
                     logger.info(
                         "saga_step_complete",
                         step="authorize",
@@ -306,7 +316,9 @@ class PaymentSagaOrchestrator:
                 gateway=gateway,
                 error=str(decline_error),
             )
-            await self._fail_payment(payment_id, "AUTHORIZE_DECLINED", str(decline_error))
+            await self._fail_payment(
+                payment_id, "AUTHORIZE_DECLINED", str(decline_error)
+            )
             raise PaymentDeclinedError(str(decline_error))
         except ValueError as unsupported_gateway_error:
             # select_gateway picked a gateway with no adapter implementation
@@ -318,7 +330,9 @@ class PaymentSagaOrchestrator:
                 gateway=gateway,
                 error=str(unsupported_gateway_error),
             )
-            await self._fail_payment(payment_id, "GATEWAY_NOT_SUPPORTED", str(unsupported_gateway_error))
+            await self._fail_payment(
+                payment_id, "GATEWAY_NOT_SUPPORTED", str(unsupported_gateway_error)
+            )
             raise PaymentDeclinedError(str(unsupported_gateway_error))
         except CircuitBreakerOpen:
             raise  # handled by _authorize_with_fallback
@@ -336,11 +350,17 @@ class PaymentSagaOrchestrator:
                 error_type=type(unexpected_error).__name__,
             )
             if payment.gateway_payment_id:
-                await self._void_with_flag(payment_id, gateway, payment.gateway_payment_id)
-            await self._fail_payment(payment_id, "AUTHORIZE_ERROR", str(unexpected_error))
+                await self._void_with_flag(
+                    payment_id, gateway, payment.gateway_payment_id
+                )
+            await self._fail_payment(
+                payment_id, "AUTHORIZE_ERROR", str(unexpected_error)
+            )
             raise PaymentDeclinedError(str(unexpected_error))
 
-    async def _void_with_flag(self, payment_id: UUID, gateway: str, authorization_id: str) -> None:
+    async def _void_with_flag(
+        self, payment_id: UUID, gateway: str, authorization_id: str
+    ) -> None:
         """Best-effort void; flags for manual ops intervention if the void itself fails."""
         try:
             async with asyncio.timeout(VOID_TIMEOUT_SECONDS):
@@ -400,7 +420,9 @@ class PaymentSagaOrchestrator:
                 timeout_ms=FRAUD_CHECK_TIMEOUT_SECONDS * 1000,
             )
             # Flag for async review by fraud team — but let the payment continue
-            await self._flag_for_fraud_review(payment.id, reason="fraud_service_timeout")
+            await self._flag_for_fraud_review(
+                payment.id, reason="fraud_service_timeout"
+            )
             return True  # Fail open
         except Exception as e:
             logger.warning(
@@ -441,7 +463,9 @@ class PaymentSagaOrchestrator:
 
         return payment
 
-    async def _authorize(self, payment: Payment, gateway: str, payment_data: dict) -> str:
+    async def _authorize(
+        self, payment: Payment, gateway: str, payment_data: dict
+    ) -> str:
         """Send authorization request to selected gateway, through its circuit breaker."""
         adapter = get_gateway_adapter(gateway)
         breaker = self._get_circuit_breaker(gateway)
@@ -484,17 +508,13 @@ class PaymentSagaOrchestrator:
 
         return payment
 
-    async def _void_authorization(
-        self, gateway: str, authorization_id: str
-    ) -> None:
+    async def _void_authorization(self, gateway: str, authorization_id: str) -> None:
         """Compensating transaction: void an authorized-but-not-captured payment."""
         adapter = get_gateway_adapter(gateway)
         breaker = self._get_circuit_breaker(gateway)
         await breaker.call(adapter.void(gateway_payment_id=authorization_id))
 
-    async def _fail_payment(
-        self, payment_id: UUID, reason: str, message: str
-    ) -> None:
+    async def _fail_payment(self, payment_id: UUID, reason: str, message: str) -> None:
         """
         Set payment to FAILED state, emit a PaymentFailed outbox event, and
         commit immediately. This method is always called right before the
@@ -520,7 +540,10 @@ class PaymentSagaOrchestrator:
 
         try:
             aggregate = PaymentAggregate(payment)
-            aggregate.transition_to(PaymentStatus.FAILED.value, context={"reason": reason, "message": message})
+            aggregate.transition_to(
+                PaymentStatus.FAILED.value,
+                context={"reason": reason, "message": message},
+            )
             await self._persist_events(aggregate.collect_events(), payment)
         except ValueError:
             # Already in a terminal state (e.g. a second failure path racing
@@ -534,9 +557,7 @@ class PaymentSagaOrchestrator:
 
         await self._session.commit()
 
-    async def _flag_for_fraud_review(
-        self, payment_id: UUID, reason: str
-    ) -> None:
+    async def _flag_for_fraud_review(self, payment_id: UUID, reason: str) -> None:
         """Flag payment for async review by the fraud team."""
         logger.info(
             "payment_flagged_for_fraud_review",
@@ -577,8 +598,12 @@ class PaymentSagaOrchestrator:
             canonical_type = CANONICAL_EVENT_TYPE.get(internal_type)
 
             if canonical_type:
-                canonical_payload = self._to_canonical_payload(canonical_type, evt, payment)
-                valid = self._schema_registry.validate_event(canonical_type, canonical_payload)
+                canonical_payload = self._to_canonical_payload(
+                    canonical_type, evt, payment
+                )
+                valid = self._schema_registry.validate_event(
+                    canonical_type, canonical_payload
+                )
                 if not valid:
                     logger.critical(
                         "outbox_event_failed_schema_validation_dropped",
@@ -588,17 +613,21 @@ class PaymentSagaOrchestrator:
                     )
                     continue
 
-            self._session.add(OutboxEvent(
-                aggregate_id=payment.id,
-                aggregate_type="Payment",
-                event_type=internal_type,
-                payload=evt["payload"],
-            ))
+            self._session.add(
+                OutboxEvent(
+                    aggregate_id=payment.id,
+                    aggregate_type="Payment",
+                    event_type=internal_type,
+                    payload=evt["payload"],
+                )
+            )
 
         if events:
             await self._session.flush()
 
-    def _to_canonical_payload(self, canonical_type: str, evt: dict, payment: Payment) -> dict:
+    def _to_canonical_payload(
+        self, canonical_type: str, evt: dict, payment: Payment
+    ) -> dict:
         """Build a payload matching PAYMENT_EVENT_SCHEMAS[canonical_type] exactly
         (additionalProperties: false) — used only for schema validation, not
         for what's actually published. See _persist_events."""
@@ -618,7 +647,9 @@ class PaymentSagaOrchestrator:
                 "payment_id": str(payment.id),
                 "gateway": payment.gateway,
                 "authorization_id": payment.gateway_payment_id,
-                "authorized_at": (payment.authorized_at or datetime.utcnow()).isoformat(),
+                "authorized_at": (
+                    payment.authorized_at or datetime.utcnow()
+                ).isoformat(),
                 "schema_version": "1.0",
             }
         if canonical_type == "PaymentCaptured":

@@ -16,9 +16,10 @@ Three separate endpoints for Kubernetes probe types:
 
 PCI DSS: Health endpoints must not expose sensitive data (no connection strings, passwords).
 """
+
 import asyncio
 import time
-from typing import Dict, Literal
+from typing import Dict
 from fastapi import APIRouter, status, Depends
 from fastapi.responses import JSONResponse
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -72,7 +73,9 @@ async def readiness(
         checks["database_primary"] = "ok"
     except Exception as e:
         checks["database_primary"] = f"error: {type(e).__name__}"
-        logger.error("readiness_check_failed", component="database_primary", error=str(e))
+        logger.error(
+            "readiness_check_failed", component="database_primary", error=str(e)
+        )
 
     # Check Redis
     try:
@@ -86,10 +89,12 @@ async def readiness(
     try:
         # Verify outbox events aren't backing up (sign of Debezium/Kafka issue)
         result = await asyncio.wait_for(
-            db.execute(text(
-                "SELECT COUNT(*) FROM outbox_events "
-                "WHERE published = 0 AND created_at < NOW() - INTERVAL '5 minutes'"
-            )),
+            db.execute(
+                text(
+                    "SELECT COUNT(*) FROM outbox_events "
+                    "WHERE published = 0 AND created_at < NOW() - INTERVAL '5 minutes'"
+                )
+            ),
             timeout=2.0,
         )
         unpublished_count = result.scalar()
@@ -103,8 +108,7 @@ async def readiness(
     # Determine overall status
     critical_checks = ["database_primary", "redis"]
     critical_failed = any(
-        checks.get(c, "error").startswith("error")
-        for c in critical_checks
+        checks.get(c, "error").startswith("error") for c in critical_checks
     )
 
     if critical_failed:
@@ -128,7 +132,9 @@ async def startup_check(db: AsyncSession = Depends(get_db)):
     try:
         # Verify Alembic migrations have been applied
         result = await db.execute(
-            text("SELECT version_num FROM alembic_version ORDER BY version_num DESC LIMIT 1")
+            text(
+                "SELECT version_num FROM alembic_version ORDER BY version_num DESC LIMIT 1"
+            )
         )
         current_version = result.scalar()
 

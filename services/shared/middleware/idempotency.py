@@ -8,9 +8,8 @@ Design:
   3. If not found: process request, cache response with TTL=24h
   4. Race condition handled by Redis SET NX (atomic)
 """
-import hashlib
+
 import json
-from typing import Optional
 from fastapi import Request, Response
 from starlette.middleware.base import BaseHTTPMiddleware
 import redis.asyncio as aioredis
@@ -44,13 +43,17 @@ class IdempotencyMiddleware(BaseHTTPMiddleware):
             return await call_next(request)
 
         # Scope key to merchant to prevent cross-tenant leakage
-        merchant_id = getattr(getattr(request.state, "tenant", None), "merchant_id", "unknown")
+        merchant_id = getattr(
+            getattr(request.state, "tenant", None), "merchant_id", "unknown"
+        )
         cache_key = f"idem:{merchant_id}:{idempotency_key}"
 
         # Fast path: check if response is cached
         cached = await self.redis.get(cache_key)
         if cached:
-            logger.info("idempotency_cache_hit", key=idempotency_key, merchant_id=merchant_id)
+            logger.info(
+                "idempotency_cache_hit", key=idempotency_key, merchant_id=merchant_id
+            )
             cached_data = json.loads(cached)
             return Response(
                 content=cached_data["body"],
@@ -68,7 +71,11 @@ class IdempotencyMiddleware(BaseHTTPMiddleware):
         if not acquired:
             # Another request is processing this idempotency key right now
             return Response(
-                content=json.dumps({"error": "Request with this idempotency key is currently being processed"}),
+                content=json.dumps(
+                    {
+                        "error": "Request with this idempotency key is currently being processed"
+                    }
+                ),
                 status_code=409,
                 media_type="application/json",
             )
@@ -82,11 +89,13 @@ class IdempotencyMiddleware(BaseHTTPMiddleware):
                 async for chunk in response.body_iterator:
                     body += chunk
 
-                cache_data = json.dumps({
-                    "body": body.decode("utf-8"),
-                    "status_code": response.status_code,
-                    "headers": dict(response.headers),
-                })
+                cache_data = json.dumps(
+                    {
+                        "body": body.decode("utf-8"),
+                        "status_code": response.status_code,
+                        "headers": dict(response.headers),
+                    }
+                )
                 await self.redis.set(cache_key, cache_data, ex=IDEMPOTENCY_TTL)
 
                 return Response(

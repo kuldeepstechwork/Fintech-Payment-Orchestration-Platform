@@ -10,6 +10,7 @@ there is no bundled fraud-scoring service in this platform, and failing
 closed on every payment because a URL is unset would be a worse default
 than the saga's own documented fail-open behavior.
 """
+
 from dataclasses import dataclass
 from typing import Optional
 import httpx
@@ -46,4 +47,6 @@ class FraudServiceClient:
         )
         response.raise_for_status()
         data = response.json()
-        return FraudCheckResult(approved=bool(data.get("approved", True)), score=data.get("score"))
+        return FraudCheckResult(
+            approved=bool(data.get("approved", True)), score=data.get("score")
+        )

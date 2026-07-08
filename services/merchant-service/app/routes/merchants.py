@@ -1,7 +1,8 @@
 """Merchant CRUD routes."""
+
 from uuid import UUID, uuid4
-from typing import Optional, List
-from fastapi import APIRouter, Depends, HTTPException, status
+from typing import Optional
+from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, EmailStr, Field
 from datetime import datetime
 import structlog
@@ -39,6 +40,7 @@ class MerchantResponse(BaseModel):
 async def create_merchant(body: CreateMerchantRequest):
     """Onboard a new merchant. Triggers KYB verification workflow."""
     from app.models.merchant import Merchant
+
     logger.info("merchant_onboarding", email=body.email, plan=body.plan)
     # In production: trigger KYB workflow via external service
     merchant = Merchant(id=uuid4(), tenant_id="default", **body.model_dump())

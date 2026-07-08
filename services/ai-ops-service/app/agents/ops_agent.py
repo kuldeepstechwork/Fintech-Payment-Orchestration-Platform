@@ -15,6 +15,7 @@ gpt-4o-mini for routine ops queries, gpt-4o reserved for genuine RCA), a hard
 max_tokens/timeout on every call, and a Redis-backed daily token budget that
 rejects new requests once exceeded instead of calling OpenAI unboundedly.
 """
+
 import os
 from datetime import datetime, timezone
 from typing import TypedDict, Annotated, List, Optional, Dict, Any, Literal
@@ -53,7 +54,9 @@ def _extract_tokens(response) -> int:
     usage = getattr(response, "usage_metadata", None)
     if usage and usage.get("total_tokens"):
         return usage["total_tokens"]
-    token_usage = (getattr(response, "response_metadata", None) or {}).get("token_usage") or {}
+    token_usage = (getattr(response, "response_metadata", None) or {}).get(
+        "token_usage"
+    ) or {}
     return token_usage.get("total_tokens", 0)
 
 
@@ -121,7 +124,7 @@ class OpsAgent:
             llm = ChatOpenAI(
                 model=model_name,
                 api_key=self._openai_api_key,
-                temperature=0,       # Deterministic for operational context
+                temperature=0,  # Deterministic for operational context
                 max_tokens=MAX_RESPONSE_TOKENS,
                 timeout=LLM_TIMEOUT_SECONDS,
                 streaming=True,
@@ -148,7 +151,7 @@ class OpsAgent:
                 "tools": "tools",
                 "rag": "rag_search",
                 "done": "synthesize",
-            }
+            },
         )
         graph.add_edge("tools", "agent")
         graph.add_edge("rag_search", "agent")
@@ -182,9 +185,13 @@ class OpsAgent:
         llm, _ = self._get_llm(state["model"])
         synthesis_prompt = HumanMessage(
             content="Based on all gathered data, provide your final analysis with: "
-                    "[SUMMARY], [ROOT CAUSE], [CONFIDENCE], [CUSTOMER IMPACT], [REMEDIATION STEPS]"
+            "[SUMMARY], [ROOT CAUSE], [CONFIDENCE], [CUSTOMER IMPACT], [REMEDIATION STEPS]"
         )
-        messages = [SystemMessage(content=SYSTEM_PROMPT)] + state["messages"] + [synthesis_prompt]
+        messages = (
+            [SystemMessage(content=SYSTEM_PROMPT)]
+            + state["messages"]
+            + [synthesis_prompt]
+        )
         response = await llm.ainvoke(messages)
         return {
             "messages": [response],
@@ -212,7 +219,11 @@ class OpsAgent:
         used = await self._redis.get(_budget_key())
         used = int(used) if used else 0
         if used >= DAILY_TOKEN_BUDGET:
-            logger.error("ai_ops_daily_token_budget_exceeded", used=used, budget=DAILY_TOKEN_BUDGET)
+            logger.error(
+                "ai_ops_daily_token_budget_exceeded",
+                used=used,
+                budget=DAILY_TOKEN_BUDGET,
+            )
             raise TokenBudgetExceededError(
                 f"AI Ops daily token budget of {DAILY_TOKEN_BUDGET} exceeded ({used} used) — try again tomorrow"
             )
@@ -222,9 +233,13 @@ class OpsAgent:
             return
         key = _budget_key()
         await self._redis.incrby(key, tokens)
-        await self._redis.expire(key, 172800)  # 2 days — comfortably past the UTC day boundary
+        await self._redis.expire(
+            key, 172800
+        )  # 2 days — comfortably past the UTC day boundary
 
-    async def run(self, query: str, session_id: str, complexity: QueryComplexity = "medium") -> str:
+    async def run(
+        self, query: str, session_id: str, complexity: QueryComplexity = "medium"
+    ) -> str:
         """
         Execute the agent with a user query, gated by the daily token budget.
 
@@ -249,6 +264,8 @@ class OpsAgent:
         try:
             async for state in self.graph.astream(initial_state, stream_mode="values"):
                 final_state = state
-            return final_state.get("final_response") or final_state["messages"][-1].content
+            return (
+                final_state.get("final_response") or final_state["messages"][-1].content
+            )
         finally:
             await self._record_usage(final_state.get("token_usage", 0))

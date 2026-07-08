@@ -17,10 +17,10 @@ Redis keys updated:
   gateway:health:{gateway}               → "1" (healthy) or "0" (unhealthy)
   gateway:metrics:last_updated           → timestamp (for staleness detection)
 """
+
 import asyncio
 import os
 import time
-import json
 import httpx
 import structlog
 from redis.asyncio import Redis

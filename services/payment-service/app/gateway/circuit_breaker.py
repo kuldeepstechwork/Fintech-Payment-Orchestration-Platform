@@ -5,10 +5,9 @@ States: CLOSED (normal) → OPEN (failing) → HALF-OPEN (testing recovery)
 Uses Redis for distributed state — all Payment Service pods share circuit state.
 If Stripe fails for pod A, pods B and C will also stop sending to Stripe.
 """
+
 import time
-import asyncio
 from enum import Enum
-from typing import Dict, Optional
 import redis.asyncio as aioredis
 import structlog
 
@@ -16,20 +15,21 @@ logger = structlog.get_logger(__name__)
 
 
 class CircuitState(str, Enum):
-    CLOSED = "CLOSED"        # Normal operation
-    OPEN = "OPEN"            # Failing — reject requests immediately
+    CLOSED = "CLOSED"  # Normal operation
+    OPEN = "OPEN"  # Failing — reject requests immediately
     HALF_OPEN = "HALF_OPEN"  # Testing if service recovered
 
 
 class CircuitBreakerOpen(Exception):
     """Raised when circuit is OPEN and request is rejected."""
+
     pass
 
 
 class DistributedCircuitBreaker:
     """
     Redis-backed circuit breaker for distributed systems.
-    
+
     All service pods share circuit state via Redis.
     This prevents a failing gateway from being hammered by all pods.
     """
@@ -63,7 +63,10 @@ class DistributedCircuitBreaker:
         if state == CircuitState.OPEN:
             # Check if timeout has elapsed → transition to HALF_OPEN
             last_failure = await self.redis.get(self._last_failure_key)
-            if last_failure and (time.time() - float(last_failure)) > self.timeout_seconds:
+            if (
+                last_failure
+                and (time.time() - float(last_failure)) > self.timeout_seconds
+            ):
                 await self._transition_to_half_open()
                 return CircuitState.HALF_OPEN
 
@@ -90,7 +93,7 @@ class DistributedCircuitBreaker:
             result = await coro
             await self._on_success(state)
             return result
-        except Exception as e:
+        except Exception:
             await self._on_failure()
             raise
 
@@ -117,7 +120,9 @@ class DistributedCircuitBreaker:
             )
 
     async def _transition_to_open(self) -> None:
-        await self.redis.set(self._state_key, CircuitState.OPEN, ex=self.timeout_seconds * 2)
+        await self.redis.set(
+            self._state_key, CircuitState.OPEN, ex=self.timeout_seconds * 2
+        )
         await self.redis.set(self._last_failure_key, time.time())
 
     async def _transition_to_half_open(self) -> None:

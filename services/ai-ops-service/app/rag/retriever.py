@@ -1,10 +1,12 @@
 """RAG retrieval for operational context."""
+
 from typing import List
 from langchain_core.documents import Document
 from app.rag.vector_store import get_vector_store
 import structlog
 
 logger = structlog.get_logger(__name__)
+
 
 async def retrieve_context(query: str, top_k: int = 5) -> List[Document]:
     """Semantic search over operational knowledge base."""

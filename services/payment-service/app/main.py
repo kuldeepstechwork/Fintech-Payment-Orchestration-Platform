@@ -2,9 +2,10 @@
 Payment Service - Core orchestration engine.
 Implements: Saga Pattern, Outbox Pattern, CQRS, Circuit Breaker, Idempotency.
 """
+
 import asyncio
 from contextlib import asynccontextmanager
-from fastapi import FastAPI, Depends, HTTPException, Request
+from fastapi import FastAPI, Depends
 from fastapi.middleware.cors import CORSMiddleware
 from opentelemetry.instrumentation.fastapi import FastAPIInstrumentor
 from prometheus_fastapi_instrumentator import Instrumentator
@@ -27,7 +28,8 @@ async def lifespan(app: FastAPI):
     await init_db()
     await init_redis()
     init_schema_registry(
-        registry_name=settings.SCHEMA_REGISTRY_NAME or f"{settings.ENVIRONMENT}-payment-events-registry",
+        registry_name=settings.SCHEMA_REGISTRY_NAME
+        or f"{settings.ENVIRONMENT}-payment-events-registry",
         region_name=settings.SCHEMA_REGISTRY_REGION,
     )
     logger.info("payment_service_ready")
@@ -43,7 +45,9 @@ app = FastAPI(
     docs_url="/docs" if settings.ENVIRONMENT != "production" else None,
 )
 
-app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"])
+app.add_middleware(
+    CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"]
+)
 app.add_middleware(TenantMiddleware)
 
 FastAPIInstrumentor.instrument_app(app)
@@ -56,7 +60,11 @@ app.include_router(captures.router, prefix="/v1/captures", tags=["captures"])
 
 @app.get("/health")
 async def health():
-    return {"status": "healthy", "service": "payment-service", "version": settings.VERSION}
+    return {
+        "status": "healthy",
+        "service": "payment-service",
+        "version": settings.VERSION,
+    }
 
 
 @app.get("/ready")

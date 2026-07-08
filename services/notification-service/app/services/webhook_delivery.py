@@ -5,13 +5,14 @@ Webhook delivery with:
 - Dead Letter Queue for permanently failed deliveries
 - Delivery tracking in PostgreSQL
 """
+
 import asyncio
 import hashlib
 import hmac
 import json
 import time
 from datetime import datetime
-from typing import Dict, Any, Optional
+from typing import Dict, Any
 import httpx
 import structlog
 from aiokafka import AIOKafkaProducer
@@ -84,13 +85,16 @@ class WebhookDelivery:
                     url=endpoint_url,
                     status=response.status_code,
                 )
-                await self._send_to_dlq(endpoint_url, event_type, payload, f"HTTP_{response.status_code}")
+                await self._send_to_dlq(
+                    endpoint_url, event_type, payload, f"HTTP_{response.status_code}"
+                )
                 return False
 
             # 5xx: retry
             raise httpx.HTTPStatusError(
                 f"Server error {response.status_code}",
-                request=response.request, response=response
+                request=response.request,
+                response=response,
             )
 
         except (httpx.TimeoutException, httpx.NetworkError, httpx.HTTPStatusError) as e:
@@ -126,4 +130,6 @@ class WebhookDelivery:
             key=payload.get("payment_id", "").encode(),
             value=json.dumps(dlq_message).encode(),
         )
-        logger.error("webhook_sent_to_dlq", url=url, event_type=event_type, reason=reason)
+        logger.error(
+            "webhook_sent_to_dlq", url=url, event_type=event_type, reason=reason
+        )

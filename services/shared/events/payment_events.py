@@ -3,6 +3,7 @@ Payment domain events — the contract between services.
 All inter-service communication happens through these events.
 Event versioning: include schema_version for backward compatibility.
 """
+
 from uuid import UUID
 from datetime import datetime
 from typing import Optional, Dict, Any

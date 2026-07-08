@@ -8,6 +8,7 @@ of importing the shared package (Docker build context for each service does
 not include services/shared), and for how this copy has already diverged
 from the shared version (X-Merchant-Plan header support).
 """
+
 from fastapi import Request, status
 from fastapi.responses import JSONResponse
 from starlette.middleware.base import BaseHTTPMiddleware
@@ -23,8 +24,12 @@ settings = Settings()
 
 # Context variable for tenant isolation — propagates through async calls
 # without threading tenant context through every function signature.
-current_tenant_id: ContextVar[Optional[str]] = ContextVar("current_tenant_id", default=None)
-current_merchant_id: ContextVar[Optional[str]] = ContextVar("current_merchant_id", default=None)
+current_tenant_id: ContextVar[Optional[str]] = ContextVar(
+    "current_tenant_id", default=None
+)
+current_merchant_id: ContextVar[Optional[str]] = ContextVar(
+    "current_merchant_id", default=None
+)
 
 
 class TenantContext:
@@ -42,7 +47,14 @@ class TenantMiddleware(BaseHTTPMiddleware):
     Routes read request.state.tenant for merchant scoping and tier-based bulkhead routing.
     """
 
-    EXCLUDED_PATHS = {"/health", "/ready", "/metrics", "/docs", "/openapi.json", "/redoc"}
+    EXCLUDED_PATHS = {
+        "/health",
+        "/ready",
+        "/metrics",
+        "/docs",
+        "/openapi.json",
+        "/redoc",
+    }
 
     async def dispatch(self, request: Request, call_next):
         if request.url.path in self.EXCLUDED_PATHS:
@@ -64,9 +76,13 @@ class TenantMiddleware(BaseHTTPMiddleware):
         try:
             tenant = self._decode_tenant_context(token, request)
         except jwt.ExpiredSignatureError:
-            return JSONResponse(status_code=401, content={"detail": "Token has expired"})
+            return JSONResponse(
+                status_code=401, content={"detail": "Token has expired"}
+            )
         except jwt.InvalidTokenError as e:
-            return JSONResponse(status_code=401, content={"detail": f"Invalid token: {e}"})
+            return JSONResponse(
+                status_code=401, content={"detail": f"Invalid token: {e}"}
+            )
 
         request.state.tenant = tenant
         token_t = current_tenant_id.set(tenant.tenant_id)
@@ -98,6 +114,8 @@ class TenantMiddleware(BaseHTTPMiddleware):
         plan = request.headers.get("X-Merchant-Plan") or payload.get("plan", "basic")
         return TenantContext(
             tenant_id=payload.get("tenant_id", "default"),
-            merchant_id=payload.get("merchant_id", "00000000-0000-0000-0000-000000000000"),
+            merchant_id=payload.get(
+                "merchant_id", "00000000-0000-0000-0000-000000000000"
+            ),
             plan=plan,
         )

@@ -2,6 +2,7 @@
 Notification Service — Event-driven webhook and notification delivery.
 Consumes payment events, delivers to merchant endpoints with retry/DLQ.
 """
+
 from contextlib import asynccontextmanager
 from fastapi import FastAPI
 import asyncio
@@ -10,6 +11,7 @@ from app.consumers.event_consumer import NotificationEventConsumer
 
 logger = structlog.get_logger(__name__)
 
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     consumer = NotificationEventConsumer()
@@ -17,7 +19,9 @@ async def lifespan(app: FastAPI):
     yield
     task.cancel()
 
+
 app = FastAPI(title="Notification Service", version="1.0.0", lifespan=lifespan)
+
 
 @app.get("/health")
 async def health():

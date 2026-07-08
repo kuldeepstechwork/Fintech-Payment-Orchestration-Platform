@@ -1,14 +1,17 @@
 """Consumes ALL topics and writes immutable audit records."""
-import asyncio
+
 import json
-from uuid import UUID
-from datetime import datetime
 from aiokafka import AIOKafkaConsumer
 import structlog
 
 logger = structlog.get_logger(__name__)
 
-ALL_TOPICS = ["payment.events", "settlement.events", "notification.events", "merchant.events"]
+ALL_TOPICS = [
+    "payment.events",
+    "settlement.events",
+    "notification.events",
+    "merchant.events",
+]
 
 
 class AuditEventConsumer:

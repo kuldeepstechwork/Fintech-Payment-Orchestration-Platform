@@ -8,7 +8,9 @@ class Settings(BaseSettings):
     SERVICE_NAME: str = "payment-service"
 
     # Database
-    DATABASE_URL: str = "postgresql+asyncpg://payment_user:password@localhost:5432/payment_db"
+    DATABASE_URL: str = (
+        "postgresql+asyncpg://payment_user:password@localhost:5432/payment_db"
+    )
     DB_POOL_SIZE: int = 20
     DB_MAX_OVERFLOW: int = 30
 

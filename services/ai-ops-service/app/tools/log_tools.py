@@ -2,6 +2,7 @@
 LangChain tools for log analysis.
 These tools are called by the LangGraph agent to gather operational data.
 """
+
 from langchain_core.tools import tool
 from typing import Optional
 from datetime import datetime, timedelta
@@ -20,7 +21,7 @@ async def search_logs(
     """
     Search production logs using full-text search.
     Returns relevant log lines matching the query.
-    
+
     Args:
         query: Search query (e.g., "payment failed", "timeout", "circuit breaker")
         service: Filter by service name (payment-service, merchant-service, etc.)
@@ -35,7 +36,7 @@ async def search_logs(
 
     # Simulate response — real impl queries OpenSearch
     return f"""
-Log search results for '{query}' in {service or 'all services'} [{start_time} - {end_time}]:
+Log search results for '{query}' in {service or "all services"} [{start_time} - {end_time}]:
 
 [2024-01-15 14:23:01] ERROR payment-service: Gateway timeout after 30s | gateway=stripe | payment_id=abc123
 [2024-01-15 14:23:15] ERROR payment-service: Circuit breaker OPEN | gateway=stripe | failures=5
@@ -50,7 +51,7 @@ async def get_error_summary(service: str, minutes_ago: int = 60) -> str:
     """
     Get aggregated error summary for a service.
     Returns top error types, counts, and trends.
-    
+
     Args:
         service: Service name to analyze
         minutes_ago: Time window for analysis

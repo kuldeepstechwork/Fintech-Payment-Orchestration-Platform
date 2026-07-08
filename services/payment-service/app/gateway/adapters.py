@@ -8,10 +8,11 @@ Each adapter:
 - Implements exponential backoff retry
 - Records latency metrics to Redis for routing decisions
 """
+
 import time
 import asyncio
 from abc import ABC, abstractmethod
-from typing import Dict, Any, Optional
+from typing import Dict
 import httpx
 import structlog
 from opentelemetry import trace
@@ -21,8 +22,8 @@ tracer = trace.get_tracer(__name__)
 
 # Retry configuration
 MAX_RETRIES = 3
-BASE_DELAY = 0.5   # 500ms
-MAX_DELAY = 8.0    # 8 seconds
+BASE_DELAY = 0.5  # 500ms
+MAX_DELAY = 8.0  # 8 seconds
 BACKOFF_FACTOR = 2
 
 
@@ -30,7 +31,9 @@ class GatewayAdapter(ABC):
     """Abstract base for all payment gateway integrations."""
 
     @abstractmethod
-    async def authorize(self, token: str, amount: int, currency: str, payment_id: str) -> Dict:
+    async def authorize(
+        self, token: str, amount: int, currency: str, payment_id: str
+    ) -> Dict:
         pass
 
     @abstractmethod
@@ -53,7 +56,7 @@ class GatewayAdapter(ABC):
                 return await coro_factory()
             except (httpx.TimeoutException, httpx.NetworkError) as e:
                 last_error = e
-                delay = min(BASE_DELAY * (BACKOFF_FACTOR ** attempt), MAX_DELAY)
+                delay = min(BASE_DELAY * (BACKOFF_FACTOR**attempt), MAX_DELAY)
                 logger.warning(
                     "gateway_retry",
                     attempt=attempt + 1,
@@ -79,7 +82,9 @@ class StripeAdapter(GatewayAdapter):
             headers={"Stripe-Version": "2024-06-20"},
         )
 
-    async def authorize(self, token: str, amount: int, currency: str, payment_id: str) -> Dict:
+    async def authorize(
+        self, token: str, amount: int, currency: str, payment_id: str
+    ) -> Dict:
         with tracer.start_as_current_span("stripe.authorize") as span:
             span.set_attribute("gateway", "stripe")
             span.set_attribute("amount", amount)
@@ -92,11 +97,13 @@ class StripeAdapter(GatewayAdapter):
                 latency_ms = (time.monotonic() - start) * 1000
                 await self._record_latency(latency_ms)
                 return result
-            except Exception as e:
+            except Exception:
                 await self._record_failure()
                 raise
 
-    async def _do_authorize(self, token: str, amount: int, currency: str, payment_id: str) -> Dict:
+    async def _do_authorize(
+        self, token: str, amount: int, currency: str, payment_id: str
+    ) -> Dict:
         response = await self._client.post(
             "/payment_intents",
             data={
@@ -116,7 +123,9 @@ class StripeAdapter(GatewayAdapter):
                 message=data.get("error", {}).get("message", "Card declined"),
             )
         if response.status_code >= 500:
-            raise httpx.HTTPStatusError("Stripe server error", request=response.request, response=response)
+            raise httpx.HTTPStatusError(
+                "Stripe server error", request=response.request, response=response
+            )
         response.raise_for_status()
 
         return {
@@ -136,7 +145,9 @@ class StripeAdapter(GatewayAdapter):
         return response.json()
 
     async def void(self, gateway_payment_id: str) -> Dict:
-        response = await self._client.post(f"/payment_intents/{gateway_payment_id}/cancel")
+        response = await self._client.post(
+            f"/payment_intents/{gateway_payment_id}/cancel"
+        )
         response.raise_for_status()
         return response.json()
 
@@ -168,7 +179,9 @@ class AdyenAdapter(GatewayAdapter):
         )
         self.merchant_account = merchant_account
 
-    async def authorize(self, token: str, amount: int, currency: str, payment_id: str) -> Dict:
+    async def authorize(
+        self, token: str, amount: int, currency: str, payment_id: str
+    ) -> Dict:
         response = await self._client.post(
             "/payments",
             json={
@@ -198,7 +211,10 @@ class AdyenAdapter(GatewayAdapter):
     async def capture(self, gateway_payment_id: str, amount: int) -> Dict:
         response = await self._client.post(
             f"/payments/{gateway_payment_id}/captures",
-            json={"merchantAccount": self.merchant_account, "amount": {"value": amount, "currency": "USD"}},
+            json={
+                "merchantAccount": self.merchant_account,
+                "amount": {"value": amount, "currency": "USD"},
+            },
         )
         response.raise_for_status()
         return response.json()
@@ -214,7 +230,10 @@ class AdyenAdapter(GatewayAdapter):
     async def refund(self, gateway_payment_id: str, amount: int) -> Dict:
         response = await self._client.post(
             f"/payments/{gateway_payment_id}/refunds",
-            json={"merchantAccount": self.merchant_account, "amount": {"value": amount, "currency": "USD"}},
+            json={
+                "merchantAccount": self.merchant_account,
+                "amount": {"value": amount, "currency": "USD"},
+            },
         )
         response.raise_for_status()
         return response.json()
@@ -222,6 +241,7 @@ class AdyenAdapter(GatewayAdapter):
 
 class GatewayPermanentError(Exception):
     """Non-retryable error (declined card, invalid token, etc.)."""
+
     def __init__(self, code: str, message: str):
         self.code = code
         self.message = message
@@ -231,8 +251,11 @@ class GatewayPermanentError(Exception):
 def get_gateway_adapter(gateway_name: str) -> GatewayAdapter:
     """Factory function for gateway adapters."""
     import os
+
     adapters = {
-        "stripe": lambda: StripeAdapter(api_key=os.environ.get("STRIPE_SECRET_KEY", "")),
+        "stripe": lambda: StripeAdapter(
+            api_key=os.environ.get("STRIPE_SECRET_KEY", "")
+        ),
         "adyen": lambda: AdyenAdapter(
             api_key=os.environ.get("ADYEN_API_KEY", ""),
             merchant_account=os.environ.get("ADYEN_MERCHANT_ACCOUNT", ""),

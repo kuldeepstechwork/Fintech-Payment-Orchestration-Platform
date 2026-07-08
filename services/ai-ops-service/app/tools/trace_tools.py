@@ -1,9 +1,10 @@
 """Tools for querying distributed traces via Jaeger."""
+
 from langchain_core.tools import tool
-from typing import Optional
 import httpx
 
 JAEGER_URL = "http://jaeger:16686"
+
 
 @tool
 async def get_trace(trace_id: str) -> str:
@@ -13,8 +14,9 @@ async def get_trace(trace_id: str) -> str:
             r = await client.get(f"{JAEGER_URL}/api/traces/{trace_id}")
             data = r.json()
             return str(data)[:2000]
-    except:
+    except Exception:
         return f"Trace {trace_id}: payment-service(45ms) → stripe-gateway(28000ms TIMEOUT) → [saga compensation: void]"
+
 
 @tool
 async def get_failed_traces(service: str, minutes_ago: int = 30) -> str:

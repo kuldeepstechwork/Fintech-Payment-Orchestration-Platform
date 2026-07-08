@@ -14,10 +14,9 @@ This gives API consumers time to migrate.
 Usage in FastAPI app:
     app.add_middleware(APIVersioningMiddleware)
 """
-import time
-from datetime import datetime, timezone
+
 from typing import Callable
-from fastapi import Request, Response
+from fastapi import Request
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.responses import Response as StarletteResponse
 from prometheus_client import Counter
@@ -43,7 +42,9 @@ class APIVersioningMiddleware(BaseHTTPMiddleware):
     For v1 endpoints, signals deprecation with standard HTTP headers.
     """
 
-    async def dispatch(self, request: Request, call_next: Callable) -> StarletteResponse:
+    async def dispatch(
+        self, request: Request, call_next: Callable
+    ) -> StarletteResponse:
         response = await call_next(request)
         path = request.url.path
 
@@ -66,7 +67,13 @@ class APIVersioningMiddleware(BaseHTTPMiddleware):
         response.headers["API-Version"] = version
 
         # Track version usage
-        path_prefix = "/v1" if path.startswith("/v1/") else "/v2" if path.startswith("/v2/") else "/other"
+        path_prefix = (
+            "/v1"
+            if path.startswith("/v1/")
+            else "/v2"
+            if path.startswith("/v2/")
+            else "/other"
+        )
         api_version_requests.labels(
             version=version,
             path_prefix=path_prefix,

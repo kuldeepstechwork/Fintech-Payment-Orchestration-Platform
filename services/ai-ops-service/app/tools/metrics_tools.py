@@ -1,6 +1,6 @@
 """Tools for querying Prometheus metrics."""
+
 from langchain_core.tools import tool
-from typing import Optional
 import httpx
 import structlog
 
@@ -12,11 +12,11 @@ PROMETHEUS_URL = "http://prometheus:9090"
 async def get_metric_values(metric_query: str, minutes_ago: int = 60) -> str:
     """
     Query Prometheus metrics using PromQL.
-    
+
     Args:
         metric_query: PromQL expression (e.g., 'rate(http_requests_total[5m])')
         minutes_ago: Time range for range queries
-    
+
     Examples:
         - P99 latency: histogram_quantile(0.99, rate(http_request_duration_seconds_bucket[5m]))
         - Error rate: rate(http_requests_total{status=~"5.."}[5m])

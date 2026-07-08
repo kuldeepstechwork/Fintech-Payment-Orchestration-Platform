@@ -7,8 +7,9 @@ Design principles:
 - PostgreSQL triggers prevent updates (defense in depth)
 - 7-year retention: hot (6mo) → warm (18mo) → S3 Glacier (5+ years)
 """
+
 from contextlib import asynccontextmanager
-from fastapi import FastAPI, Depends, HTTPException, Query
+from fastapi import FastAPI, Query
 from uuid import UUID
 from datetime import datetime
 import asyncio
@@ -17,6 +18,7 @@ from app.consumers.audit_consumer import AuditEventConsumer
 
 logger = structlog.get_logger(__name__)
 
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     consumer = AuditEventConsumer()
@@ -24,11 +26,14 @@ async def lifespan(app: FastAPI):
     yield
     task.cancel()
 
+
 app = FastAPI(title="Audit Service", version="1.0.0", lifespan=lifespan)
+
 
 @app.get("/health")
 async def health():
     return {"status": "healthy", "service": "audit-service"}
+
 
 @app.get("/v1/audit/payments/{payment_id}")
 async def get_payment_audit_trail(payment_id: UUID):
@@ -38,6 +43,7 @@ async def get_payment_audit_trail(payment_id: UUID):
         "events": [],  # Populated from audit DB in production
         "total": 0,
     }
+
 
 @app.get("/v1/audit/merchants/{merchant_id}/events")
 async def get_merchant_audit_events(

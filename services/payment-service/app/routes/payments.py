@@ -2,10 +2,19 @@
 Payment API routes — CQRS: Commands (POST) separated from Queries (GET).
 All commands are idempotent via Idempotency-Key header.
 """
+
 from uuid import UUID
 from typing import Optional, Dict, Any
 from datetime import datetime
-from fastapi import APIRouter, Depends, HTTPException, Header, BackgroundTasks, status, Request
+from fastapi import (
+    APIRouter,
+    Depends,
+    HTTPException,
+    Header,
+    BackgroundTasks,
+    status,
+    Request,
+)
 from pydantic import BaseModel, Field, field_validator
 from sqlalchemy.ext.asyncio import AsyncSession
 import structlog
@@ -18,7 +27,13 @@ from app.redis_client import get_redis
 from app.gateway.router import GatewayRouter
 from app.services.fraud_service import FraudServiceClient
 from app.events.schema_registry import get_schema_registry
-from app.saga.payment_saga import PaymentSagaOrchestrator, PaymentDeclinedError, FraudRejectedError, GatewayTimeoutError, PaymentTimeoutError
+from app.saga.payment_saga import (
+    PaymentSagaOrchestrator,
+    PaymentDeclinedError,
+    FraudRejectedError,
+    GatewayTimeoutError,
+    PaymentTimeoutError,
+)
 from app.models.payment import Payment
 from app.config import Settings
 
@@ -29,8 +44,10 @@ router = APIRouter()
 
 # --- Request / Response Models (Pydantic) ---
 
+
 class CardPaymentRequest(BaseModel):
     """Card payment initiation request."""
+
     amount: int = Field(gt=0, description="Amount in smallest currency unit (cents)")
     currency: str = Field(min_length=3, max_length=3)
     payment_method: str = "CARD"
@@ -50,6 +67,7 @@ class CardPaymentRequest(BaseModel):
 
 class PaymentResponse(BaseModel):
     """Payment API response."""
+
     id: UUID
     status: str
     amount: int
@@ -78,6 +96,7 @@ class ListPaymentsResponse(BaseModel):
 
 # --- Command Handlers ---
 
+
 @router.post(
     "",
     response_model=PaymentResponse,
@@ -101,11 +120,15 @@ async def create_payment(
     x_request_id: Optional[str] = Header(None, alias="X-Request-Id"),
 ):
     if not idempotency_key:
-        raise HTTPException(status_code=400, detail="Idempotency-Key header is required")
+        raise HTTPException(
+            status_code=400, detail="Idempotency-Key header is required"
+        )
 
     with tracer.start_as_current_span("payment.create") as span:
         tenant = getattr(request.state, "tenant", None)
-        merchant_id = str(getattr(tenant, "merchant_id", "00000000-0000-0000-0000-000000000000"))
+        merchant_id = str(
+            getattr(tenant, "merchant_id", "00000000-0000-0000-0000-000000000000")
+        )
         tenant_id = str(getattr(tenant, "tenant_id", "default"))
 
         span.set_attribute("merchant.id", merchant_id)
@@ -172,6 +195,7 @@ async def create_payment(
 
 # --- Query Handlers (CQRS Read Side) ---
 
+
 @router.get(
     "/{payment_id}",
     response_model=PaymentResponse,
@@ -185,12 +209,16 @@ async def get_payment(
     with tracer.start_as_current_span("payment.get"):
         payment = await db.get(Payment, payment_id)
         if not payment:
-            raise HTTPException(status_code=404, detail=f"Payment {payment_id} not found")
+            raise HTTPException(
+                status_code=404, detail=f"Payment {payment_id} not found"
+            )
 
         # Tenant isolation check
         tenant = getattr(request.state, "tenant", None)
         if tenant and payment.merchant_id != getattr(tenant, "merchant_id", None):
-            raise HTTPException(status_code=404, detail=f"Payment {payment_id} not found")
+            raise HTTPException(
+                status_code=404, detail=f"Payment {payment_id} not found"
+            )
 
         return PaymentResponse.model_validate(payment)
 

@@ -17,6 +17,7 @@ Design principles:
 - Fast path: O(1) Redis GET per flag check
 - Graceful degradation: returns default if Redis unavailable
 """
+
 import hashlib
 from typing import Optional
 import structlog
@@ -104,7 +105,9 @@ class FeatureFlagClient:
             raise ValueError(f"Percentage must be 0.0-1.0, got {percentage}")
         key = f"{self.FLAG_PCT_PREFIX}{flag_name}"
         await self._redis.set(key, str(percentage))
-        logger.info("feature_flag_percentage_rollout", flag=flag_name, percentage=percentage)
+        logger.info(
+            "feature_flag_percentage_rollout", flag=flag_name, percentage=percentage
+        )
 
     async def set_tenant_override(
         self, flag_name: str, tenant_id: str, enabled: bool, ttl: Optional[int] = None
@@ -115,7 +118,12 @@ class FeatureFlagClient:
             await self._redis.set(key, "1" if enabled else "0", ex=ttl)
         else:
             await self._redis.set(key, "1" if enabled else "0")
-        logger.info("feature_flag_tenant_override", flag=flag_name, tenant=tenant_id, enabled=enabled)
+        logger.info(
+            "feature_flag_tenant_override",
+            flag=flag_name,
+            tenant=tenant_id,
+            enabled=enabled,
+        )
 
     async def get_all_flags(self) -> dict:
         """Get all current flag states for debugging."""
@@ -139,12 +147,19 @@ class FeatureFlagClient:
 
 class PlatformFlags:
     """Platform-wide feature flag constants. Use these instead of magic strings."""
-    NEW_ROUTING_ALGORITHM = "new_routing_algorithm"            # A/B test new gateway routing
-    AI_OPS_ENABLED = "ai_ops_enabled"                         # Enable/disable AI Ops agent
-    SCHEMA_VALIDATION_STRICT = "schema_validation_strict"     # Enforce schema validation on publish
-    FRAUD_SERVICE_ASYNC = "fraud_service_async"               # Move fraud check to async
-    FRAUD_SERVICE_FAIL_CLOSED = "fraud_service_fail_closed"   # Reject on fraud service timeout
-    ENHANCED_IDEMPOTENCY = "enhanced_idempotency"             # 3-layer vs 2-layer idempotency
-    KARPENTER_BACKGROUND_NODES = "karpenter_background_nodes" # Enable Karpenter for background
-    HMAC_FINGERPRINT_V2 = "hmac_fingerprint_v2"              # Use new HMAC key version 2
-    API_V2_ENABLED = "api_v2_enabled"                         # Enable /v2 API endpoints
+
+    NEW_ROUTING_ALGORITHM = "new_routing_algorithm"  # A/B test new gateway routing
+    AI_OPS_ENABLED = "ai_ops_enabled"  # Enable/disable AI Ops agent
+    SCHEMA_VALIDATION_STRICT = (
+        "schema_validation_strict"  # Enforce schema validation on publish
+    )
+    FRAUD_SERVICE_ASYNC = "fraud_service_async"  # Move fraud check to async
+    FRAUD_SERVICE_FAIL_CLOSED = (
+        "fraud_service_fail_closed"  # Reject on fraud service timeout
+    )
+    ENHANCED_IDEMPOTENCY = "enhanced_idempotency"  # 3-layer vs 2-layer idempotency
+    KARPENTER_BACKGROUND_NODES = (
+        "karpenter_background_nodes"  # Enable Karpenter for background
+    )
+    HMAC_FINGERPRINT_V2 = "hmac_fingerprint_v2"  # Use new HMAC key version 2
+    API_V2_ENABLED = "api_v2_enabled"  # Enable /v2 API endpoints

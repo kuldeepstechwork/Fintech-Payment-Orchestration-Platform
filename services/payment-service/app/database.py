@@ -9,7 +9,13 @@ onboarding — see merchant-service) gets its own engine + pool, sized so a
 basic-tier flood can't exhaust the connections enterprise-tier requests need.
 All tiers point at the same DATABASE_URL — this isolates pool capacity, not data.
 """
-from sqlalchemy.ext.asyncio import create_async_engine, AsyncSession, async_sessionmaker, AsyncEngine
+
+from sqlalchemy.ext.asyncio import (
+    create_async_engine,
+    AsyncSession,
+    async_sessionmaker,
+    AsyncEngine,
+)
 from sqlalchemy.orm import DeclarativeBase
 from typing import AsyncGenerator, Dict
 from fastapi import Request
@@ -47,14 +53,15 @@ def _build_engine(pool_size: int, max_overflow: int) -> AsyncEngine:
         settings.DATABASE_URL,
         pool_size=pool_size,
         max_overflow=max_overflow,
-        pool_pre_ping=True,          # Validate connections before use
-        pool_recycle=3600,           # Recycle connections every hour
+        pool_pre_ping=True,  # Validate connections before use
+        pool_recycle=3600,  # Recycle connections every hour
         echo=settings.ENVIRONMENT == "development",
     )
 
 
 _engines: Dict[str, AsyncEngine] = {
-    tier: _build_engine(cfg["pool_size"], cfg["max_overflow"]) for tier, cfg in TIER_POOL_CONFIG.items()
+    tier: _build_engine(cfg["pool_size"], cfg["max_overflow"])
+    for tier, cfg in TIER_POOL_CONFIG.items()
 }
 
 _session_factories: Dict[str, async_sessionmaker] = {

@@ -7,16 +7,16 @@ Scoring algorithm weights:
 - Cost efficiency: 20% (processing fee differential)
 - Latency score: 10% (P99 latency to gateway)
 """
-from typing import List, Optional, Dict
+
+from typing import List, Optional
 import redis.asyncio as aioredis
 import structlog
-import json
 
 logger = structlog.get_logger(__name__)
 
 GATEWAY_BASE_COSTS = {
-    "stripe": {"fee_percent": 0.029, "fee_fixed": 30},      # 2.9% + $0.30
-    "adyen": {"fee_percent": 0.022, "fee_fixed": 10},        # 2.2% + $0.10
+    "stripe": {"fee_percent": 0.029, "fee_fixed": 30},  # 2.9% + $0.30
+    "adyen": {"fee_percent": 0.022, "fee_fixed": 10},  # 2.2% + $0.10
     # NOTE: braintree deliberately excluded — app/gateway/adapters.py has no
     # BraintreeAdapter yet (get_gateway_adapter() only knows stripe/adyen).
     # Routing traffic to a gateway with no adapter always fails and skews
@@ -55,7 +55,12 @@ class GatewayRouter:
             raise ValueError("No available gateways")
 
         selected = max(scores, key=scores.get)
-        logger.info("gateway_selected", gateway=selected, score=scores[selected], merchant_id=merchant_id)
+        logger.info(
+            "gateway_selected",
+            gateway=selected,
+            score=scores[selected],
+            merchant_id=merchant_id,
+        )
         return selected
 
     async def _score_gateway(
@@ -69,14 +74,16 @@ class GatewayRouter:
         latency_score = await self._get_latency_score(gateway)
 
         score = (
-            acceptance_rate * 0.4 +
-            health_score * 0.3 +
-            cost_score * 0.2 +
-            latency_score * 0.1
+            acceptance_rate * 0.4
+            + health_score * 0.3
+            + cost_score * 0.2
+            + latency_score * 0.1
         )
         return score
 
-    async def _get_acceptance_rate(self, gateway: str, currency: str, card_brand: Optional[str]) -> float:
+    async def _get_acceptance_rate(
+        self, gateway: str, currency: str, card_brand: Optional[str]
+    ) -> float:
         """Get historical acceptance rate from Redis (updated by analytics job)."""
         key = f"gateway:acceptance:{gateway}:{currency}"
         rate = await self.redis.get(key)
@@ -85,6 +92,7 @@ class GatewayRouter:
     async def _get_health_score(self, gateway: str) -> float:
         """1.0 = fully healthy, 0.0 = circuit open."""
         from app.gateway.circuit_breaker import CircuitState
+
         state_key = f"cb:state:{gateway}"
         state = await self.redis.get(state_key)
         if not state or state == CircuitState.CLOSED:

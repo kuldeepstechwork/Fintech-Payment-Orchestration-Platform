@@ -1,7 +1,7 @@
 """Settlement batch aggregation and processing."""
+
 from typing import Dict, Any
 from datetime import datetime, timedelta
-from uuid import uuid4
 import structlog
 
 logger = structlog.get_logger(__name__)
@@ -10,7 +10,7 @@ logger = structlog.get_logger(__name__)
 class SettlementProcessor:
     """
     Processes payment events and creates settlement batches.
-    
+
     Batching strategy: Group payments by (merchant_id, currency, settlement_date).
     Settlement date is next business day (T+1 for most gateways).
     """
@@ -35,6 +35,7 @@ class SettlementProcessor:
             payment_id=payment_id,
             merchant_id=merchant_id,
             amount=amount,
+            currency=currency,
             net=net,
             settlement_date=str(settlement_date),
         )

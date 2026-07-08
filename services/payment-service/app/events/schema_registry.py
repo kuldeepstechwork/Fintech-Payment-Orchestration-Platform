@@ -21,6 +21,7 @@ Schema compatibility: BACKWARD (consumers on the new schema can read events
 produced with the old schema). Producers may add optional fields; may not
 remove required fields or change field types.
 """
+
 import json
 import time
 from dataclasses import dataclass
@@ -40,8 +41,14 @@ PAYMENT_EVENT_SCHEMAS: Dict[str, Dict[str, Any]] = {
         "title": "PaymentInitiated",
         "type": "object",
         "required": [
-            "payment_id", "merchant_id", "tenant_id", "amount", "currency",
-            "idempotency_key", "initiated_at", "schema_version",
+            "payment_id",
+            "merchant_id",
+            "tenant_id",
+            "amount",
+            "currency",
+            "idempotency_key",
+            "initiated_at",
+            "schema_version",
         ],
         "properties": {
             "payment_id": {"type": "string", "format": "uuid"},
@@ -60,7 +67,13 @@ PAYMENT_EVENT_SCHEMAS: Dict[str, Dict[str, Any]] = {
         "$schema": "http://json-schema.org/draft-07/schema#",
         "title": "PaymentAuthorized",
         "type": "object",
-        "required": ["payment_id", "gateway", "authorization_id", "authorized_at", "schema_version"],
+        "required": [
+            "payment_id",
+            "gateway",
+            "authorization_id",
+            "authorized_at",
+            "schema_version",
+        ],
         "properties": {
             "payment_id": {"type": "string", "format": "uuid"},
             "gateway": {"type": "string", "enum": ["stripe", "adyen", "braintree"]},
@@ -76,8 +89,13 @@ PAYMENT_EVENT_SCHEMAS: Dict[str, Dict[str, Any]] = {
         "title": "PaymentCaptured",
         "type": "object",
         "required": [
-            "payment_id", "merchant_id", "amount", "currency", "gateway",
-            "captured_at", "schema_version",
+            "payment_id",
+            "merchant_id",
+            "amount",
+            "currency",
+            "gateway",
+            "captured_at",
+            "schema_version",
         ],
         "properties": {
             "payment_id": {"type": "string", "format": "uuid"},
@@ -95,7 +113,13 @@ PAYMENT_EVENT_SCHEMAS: Dict[str, Dict[str, Any]] = {
         "$schema": "http://json-schema.org/draft-07/schema#",
         "title": "PaymentFailed",
         "type": "object",
-        "required": ["payment_id", "failure_reason", "failure_code", "failed_at", "schema_version"],
+        "required": [
+            "payment_id",
+            "failure_reason",
+            "failure_code",
+            "failed_at",
+            "schema_version",
+        ],
         "properties": {
             "payment_id": {"type": "string", "format": "uuid"},
             "failure_reason": {"type": "string"},
@@ -131,7 +155,12 @@ class GlueSchemaRegistryClient:
     registration and cache-backed validation respectively.
     """
 
-    def __init__(self, registry_name: str, region_name: str = "us-east-1", cache_ttl: float = 300.0):
+    def __init__(
+        self,
+        registry_name: str,
+        region_name: str = "us-east-1",
+        cache_ttl: float = 300.0,
+    ):
         self.registry_name = registry_name
         self.region_name = region_name
         self.cache_ttl = cache_ttl
@@ -141,9 +170,12 @@ class GlueSchemaRegistryClient:
         self._glue = None
         try:
             import boto3
+
             self._glue = boto3.client("glue", region_name=region_name)
         except Exception as e:
-            logger.warning("glue_client_unavailable_using_local_schemas_only", error=str(e))
+            logger.warning(
+                "glue_client_unavailable_using_local_schemas_only", error=str(e)
+            )
 
         logger.info(
             "schema_registry_client_initialized",
@@ -162,7 +194,9 @@ class GlueSchemaRegistryClient:
 
         schema = self._get_schema_for_validation(event_type)
         if schema is None:
-            logger.warning("schema_not_found_skipping_validation", event_type=event_type)
+            logger.warning(
+                "schema_not_found_skipping_validation", event_type=event_type
+            )
             return True
 
         try:
@@ -177,12 +211,24 @@ class GlueSchemaRegistryClient:
             )
             return False
         except Exception as exc:
-            logger.error("event_schema_validation_error", event_type=event_type, error=str(exc), exc_info=True)
+            logger.error(
+                "event_schema_validation_error",
+                event_type=event_type,
+                error=str(exc),
+                exc_info=True,
+            )
             return False
 
-    def register_schema(self, event_type: str, schema: Optional[Dict[str, Any]] = None, compatibility: str = "BACKWARD") -> Optional[str]:
+    def register_schema(
+        self,
+        event_type: str,
+        schema: Optional[Dict[str, Any]] = None,
+        compatibility: str = "BACKWARD",
+    ) -> Optional[str]:
         if self._glue is None:
-            logger.warning("schema_registration_skipped_no_glue_client", event_type=event_type)
+            logger.warning(
+                "schema_registration_skipped_no_glue_client", event_type=event_type
+            )
             return None
 
         if schema is None:
@@ -208,12 +254,20 @@ class GlueSchemaRegistryClient:
             error_code = exc.response["Error"]["Code"]
             if error_code == "AlreadyExistsException":
                 response = self._glue.register_schema_version(
-                    SchemaId={"RegistryName": self.registry_name, "SchemaName": event_type},
+                    SchemaId={
+                        "RegistryName": self.registry_name,
+                        "SchemaName": event_type,
+                    },
                     SchemaDefinition=schema_definition,
                 )
                 self._cache.pop(event_type, None)
                 return response["SchemaArn"]
-            logger.error("schema_registration_failed", event_type=event_type, error=str(exc), error_code=error_code)
+            logger.error(
+                "schema_registration_failed",
+                event_type=event_type,
+                error=str(exc),
+                error_code=error_code,
+            )
             raise
 
     def get_latest_schema(self, event_type: str) -> Optional[Dict[str, Any]]:
@@ -232,7 +286,10 @@ class GlueSchemaRegistryClient:
             schema_definition = json.loads(response["SchemaDefinition"])
             arn = response["SchemaArn"]
             self._cache[event_type] = CachedSchema(
-                schema=schema_definition, arn=arn, fetched_at=time.monotonic(), ttl_seconds=self.cache_ttl
+                schema=schema_definition,
+                arn=arn,
+                fetched_at=time.monotonic(),
+                ttl_seconds=self.cache_ttl,
             )
             return {"schema": schema_definition, "arn": arn}
         except Exception as exc:
@@ -261,7 +318,9 @@ _schema_registry: Optional[GlueSchemaRegistryClient] = None
 
 def init_schema_registry(registry_name: str, region_name: str = "us-east-1") -> None:
     global _schema_registry
-    _schema_registry = GlueSchemaRegistryClient(registry_name=registry_name, region_name=region_name)
+    _schema_registry = GlueSchemaRegistryClient(
+        registry_name=registry_name, region_name=region_name
+    )
 
 
 def get_schema_registry() -> Optional[GlueSchemaRegistryClient]:

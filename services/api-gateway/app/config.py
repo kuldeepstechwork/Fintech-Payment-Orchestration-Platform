@@ -1,4 +1,6 @@
 from pydantic_settings import BaseSettings
+
+
 class Settings(BaseSettings):
     VERSION: str = "1.0.0"
     ENVIRONMENT: str = "development"
@@ -11,5 +13,6 @@ class Settings(BaseSettings):
     AI_OPS_SERVICE_URL: str = "http://ai-ops-service:8007"
     REDIS_URL: str = "redis://redis:6379/0"
     JWT_SECRET_KEY: str = "dev-secret"
+
     class Config:
         env_file = ".env"

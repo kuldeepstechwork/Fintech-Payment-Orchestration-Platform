@@ -9,6 +9,7 @@ Does NOT use Nginx as a pure proxy — we need Python logic for:
 - API key validation with DB lookup
 - Request ID injection and correlation
 """
+
 import uuid
 from contextlib import asynccontextmanager
 from fastapi import FastAPI, Request, HTTPException, Header
@@ -57,7 +58,9 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
-app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"])
+app.add_middleware(
+    CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"]
+)
 FastAPIInstrumentor.instrument_app(app)
 Instrumentator().instrument(app).expose(app)
 
@@ -82,14 +85,15 @@ async def proxy(
     full_path = f"/{path}"
 
     with structlog.contextvars.bound_contextvars(request_id=request_id, path=full_path):
-
         # 1. Authentication
         merchant_context = None
         if authorization and authorization.startswith("Bearer "):
             token = authorization[7:]
             merchant_context = await request.app.state.jwt_validator.validate(token)
         elif x_api_key:
-            merchant_context = await request.app.state.api_key_validator.validate(x_api_key)
+            merchant_context = await request.app.state.api_key_validator.validate(
+                x_api_key
+            )
         else:
             raise HTTPException(401, "Authentication required")
 
@@ -113,13 +117,15 @@ async def proxy(
         # 4. Forward request with enriched headers
         body = await request.body()
         forward_headers = dict(request.headers)
-        forward_headers.update({
-            "X-Request-Id": request_id,
-            "X-Merchant-Id": merchant_context["merchant_id"],
-            "X-Tenant-Id": merchant_context["tenant_id"],
-            "X-Merchant-Plan": merchant_context.get("plan", "basic"),
-            "X-Forwarded-For": request.client.host if request.client else "",
-        })
+        forward_headers.update(
+            {
+                "X-Request-Id": request_id,
+                "X-Merchant-Id": merchant_context["merchant_id"],
+                "X-Tenant-Id": merchant_context["tenant_id"],
+                "X-Merchant-Plan": merchant_context.get("plan", "basic"),
+                "X-Forwarded-For": request.client.host if request.client else "",
+            }
+        )
         # Remove host header to prevent issues
         forward_headers.pop("host", None)
 

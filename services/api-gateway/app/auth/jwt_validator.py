@@ -2,9 +2,9 @@
 JWT validation with revocation checking.
 Called on every request through the API Gateway.
 """
+
 import os
 from datetime import datetime, timezone
-from typing import Optional
 import structlog
 import jwt
 from fastapi import HTTPException, Request
@@ -41,7 +41,9 @@ class JWTValidator:
 
         jti = claims.get("jti")
         if jti and await self.revocation_store.is_revoked(jti):
-            logger.warning("revoked_token_used", jti=jti, merchant_id=claims.get("merchant_id"))
+            logger.warning(
+                "revoked_token_used", jti=jti, merchant_id=claims.get("merchant_id")
+            )
             raise HTTPException(status_code=401, detail="Token has been revoked")
 
         merchant_id = claims.get("merchant_id")
@@ -49,7 +51,10 @@ class JWTValidator:
         if merchant_id and issued_at_ts:
             issued_at = datetime.fromtimestamp(issued_at_ts, tz=timezone.utc)
             if await self.revocation_store.is_merchant_revoked(merchant_id, issued_at):
-                raise HTTPException(status_code=401, detail="All tokens for this merchant have been revoked")
+                raise HTTPException(
+                    status_code=401,
+                    detail="All tokens for this merchant have been revoked",
+                )
 
         return claims
 

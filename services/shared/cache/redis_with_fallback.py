@@ -16,6 +16,7 @@ Circuit breaker states:
 Failure threshold: 3 consecutive failures -> OPEN
 Reset timeout:     30 seconds
 """
+
 import enum
 import time
 from typing import Any, Optional, List, Union
@@ -69,7 +70,7 @@ class CircuitState(enum.Enum):
 
 
 # Circuit breaker thresholds
-_FAILURE_THRESHOLD = 3       # consecutive failures before opening
+_FAILURE_THRESHOLD = 3  # consecutive failures before opening
 _CIRCUIT_RESET_SECONDS = 30  # seconds before attempting HALF-OPEN probe
 
 
@@ -248,7 +249,9 @@ class ResilientRedis:
             self._on_failure("set", e)
             return None
 
-    async def setex(self, key: str, seconds: int, value: Union[str, int]) -> Optional[bool]:
+    async def setex(
+        self, key: str, seconds: int, value: Union[str, int]
+    ) -> Optional[bool]:
         """
         SETEX key seconds value.
 
@@ -641,6 +644,7 @@ class ResilientRedis:
 # ─────────────────────────────────────────────────────────────────────────────
 # Factory helper
 # ─────────────────────────────────────────────────────────────────────────────
+
 
 def create_resilient_redis(
     url: str,

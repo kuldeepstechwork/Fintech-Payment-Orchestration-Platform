@@ -14,6 +14,7 @@ Architecture:
 - OpenAI GPT-4o for reasoning and generation
 - Qdrant vector store for semantic search
 """
+
 from contextlib import asynccontextmanager
 from fastapi import FastAPI
 import structlog
@@ -22,14 +23,17 @@ from app.redis_client import init_redis
 
 logger = structlog.get_logger(__name__)
 
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     logger.info("ai_ops_service_starting")
     await init_redis()
     from app.rag.vector_store import initialize_vector_store
+
     await initialize_vector_store()
     logger.info("ai_ops_service_ready")
     yield
+
 
 app = FastAPI(
     title="AI Operations Service",
@@ -38,6 +42,7 @@ app = FastAPI(
     lifespan=lifespan,
 )
 app.include_router(router, prefix="/v1/ai-ops")
+
 
 @app.get("/health")
 async def health():

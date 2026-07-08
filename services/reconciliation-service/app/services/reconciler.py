@@ -12,8 +12,9 @@ Algorithm:
 5. Write discrepancy records
 6. Alert finance team if discrepancy total > threshold
 """
-from datetime import date, datetime
-from typing import List, Dict, Tuple
+
+from datetime import date
+from typing import List, Dict
 from dataclasses import dataclass
 import structlog
 
@@ -31,13 +32,13 @@ class LedgerEntry:
 
 @dataclass
 class Discrepancy:
-    type: str           # "amount_mismatch" | "missing_in_gateway" | "missing_in_internal"
+    type: str  # "amount_mismatch" | "missing_in_gateway" | "missing_in_internal"
     payment_id: str
     gateway_payment_id: str
     internal_amount: int
     gateway_amount: int
     currency: str
-    severity: str       # "critical" | "warning" | "info"
+    severity: str  # "critical" | "warning" | "info"
 
 
 class ReconciliationEngine:
@@ -60,40 +61,48 @@ class ReconciliationEngine:
         # Check all internal entries
         for gw_id, internal in internal_map.items():
             if gw_id not in gateway_map:
-                discrepancies.append(Discrepancy(
-                    type="missing_in_gateway",
-                    payment_id=internal.payment_id,
-                    gateway_payment_id=gw_id,
-                    internal_amount=internal.amount,
-                    gateway_amount=0,
-                    currency=internal.currency,
-                    severity="warning",
-                ))
+                discrepancies.append(
+                    Discrepancy(
+                        type="missing_in_gateway",
+                        payment_id=internal.payment_id,
+                        gateway_payment_id=gw_id,
+                        internal_amount=internal.amount,
+                        gateway_amount=0,
+                        currency=internal.currency,
+                        severity="warning",
+                    )
+                )
             elif internal.amount != gateway_map[gw_id].amount:
-                discrepancies.append(Discrepancy(
-                    type="amount_mismatch",
-                    payment_id=internal.payment_id,
-                    gateway_payment_id=gw_id,
-                    internal_amount=internal.amount,
-                    gateway_amount=gateway_map[gw_id].amount,
-                    currency=internal.currency,
-                    severity="critical" if abs(internal.amount - gateway_map[gw_id].amount) > 100 else "warning",
-                ))
+                discrepancies.append(
+                    Discrepancy(
+                        type="amount_mismatch",
+                        payment_id=internal.payment_id,
+                        gateway_payment_id=gw_id,
+                        internal_amount=internal.amount,
+                        gateway_amount=gateway_map[gw_id].amount,
+                        currency=internal.currency,
+                        severity="critical"
+                        if abs(internal.amount - gateway_map[gw_id].amount) > 100
+                        else "warning",
+                    )
+                )
             else:
                 matched += 1
 
         # Check gateway-only entries (potential fraud risk)
         for gw_id, gateway_entry in gateway_map.items():
             if gw_id not in internal_map:
-                discrepancies.append(Discrepancy(
-                    type="missing_in_internal",
-                    payment_id="UNKNOWN",
-                    gateway_payment_id=gw_id,
-                    internal_amount=0,
-                    gateway_amount=gateway_entry.amount,
-                    currency=gateway_entry.currency,
-                    severity="critical",
-                ))
+                discrepancies.append(
+                    Discrepancy(
+                        type="missing_in_internal",
+                        payment_id="UNKNOWN",
+                        gateway_payment_id=gw_id,
+                        internal_amount=0,
+                        gateway_amount=gateway_entry.amount,
+                        currency=gateway_entry.currency,
+                        severity="critical",
+                    )
+                )
 
         total_discrepancy_amount = sum(
             abs(d.internal_amount - d.gateway_amount) for d in discrepancies
@@ -115,10 +124,14 @@ class ReconciliationEngine:
             "total_discrepancy_amount": total_discrepancy_amount,
         }
 
-    async def _get_internal_entries(self, target_date: date, gateway: str) -> List[LedgerEntry]:
+    async def _get_internal_entries(
+        self, target_date: date, gateway: str
+    ) -> List[LedgerEntry]:
         """Query internal payment DB for settled payments on target date."""
         return []  # Production: query payment DB
 
-    async def _get_gateway_entries(self, target_date: date, gateway: str) -> List[LedgerEntry]:
+    async def _get_gateway_entries(
+        self, target_date: date, gateway: str
+    ) -> List[LedgerEntry]:
         """Fetch gateway settlement report (SFTP file or API call)."""
         return []  # Production: parse Stripe/Adyen settlement CSV

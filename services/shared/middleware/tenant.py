@@ -2,6 +2,7 @@
 Multi-tenant middleware: extracts and validates tenant context from JWT.
 Propagates tenant_id through entire request lifecycle.
 """
+
 from fastapi import Request, HTTPException, status
 from starlette.middleware.base import BaseHTTPMiddleware
 import jwt
@@ -12,12 +13,17 @@ from contextvars import ContextVar
 logger = structlog.get_logger(__name__)
 
 # Context variable for tenant isolation — propagates through async calls
-current_tenant_id: ContextVar[Optional[str]] = ContextVar("current_tenant_id", default=None)
-current_merchant_id: ContextVar[Optional[str]] = ContextVar("current_merchant_id", default=None)
+current_tenant_id: ContextVar[Optional[str]] = ContextVar(
+    "current_tenant_id", default=None
+)
+current_merchant_id: ContextVar[Optional[str]] = ContextVar(
+    "current_merchant_id", default=None
+)
 
 
 class TenantContext:
     """Thread-safe tenant context for the current request."""
+
     def __init__(self, tenant_id: str, merchant_id: str, plan: str):
         self.tenant_id = tenant_id
         self.merchant_id = merchant_id
@@ -83,6 +89,7 @@ class TenantMiddleware(BaseHTTPMiddleware):
 
     def _decode_tenant_context(self, token: str) -> TenantContext:
         import os
+
         secret = os.environ["JWT_SECRET_KEY"]
         payload = jwt.decode(token, secret, algorithms=["RS256", "HS256"])
         return TenantContext(

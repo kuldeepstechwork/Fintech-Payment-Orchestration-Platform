@@ -2,15 +2,17 @@
 Shared base models for all services.
 Domain-Driven Design: Value Objects and Base Entities.
 """
+
 from datetime import datetime
 from uuid import UUID, uuid4
 from enum import Enum
-from typing import Optional, Dict, Any, List
+from typing import Optional, Dict, Any
 from pydantic import BaseModel, Field, field_validator
 
 
 class Money(BaseModel):
     """Value Object: Immutable monetary amount with currency."""
+
     amount: int  # Smallest currency unit (cents)
     currency: str  # ISO 4217
 
@@ -58,6 +60,7 @@ class PaymentMethod(str, Enum):
 
 class DomainEvent(BaseModel):
     """Base class for all domain events (Event Sourcing)."""
+
     event_id: UUID = Field(default_factory=uuid4)
     event_type: str
     aggregate_id: UUID

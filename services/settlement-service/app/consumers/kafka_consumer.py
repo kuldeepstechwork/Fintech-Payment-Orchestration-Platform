@@ -7,6 +7,7 @@ Previously had KAFKA_BOOTSTRAP = "localhost:9092" which fails in Kubernetes.
 Poison pill protection: Messages that consistently fail are moved to DLQ
 after MAX_RETRIES attempts, preventing partition blocking.
 """
+
 import os
 import asyncio
 import json
@@ -35,17 +36,15 @@ RETRY_BACKOFF = [1, 5, 25]  # seconds — exponential backoff
 MESSAGES_PROCESSED = Counter(
     "settlement_messages_processed_total",
     "Total settlement messages processed",
-    ["status"]  # success, dlq, error
+    ["status"],  # success, dlq, error
 )
 DLQ_MESSAGES = Counter(
-    "settlement_messages_dlq_total",
-    "Messages sent to DLQ",
-    ["reason"]
+    "settlement_messages_dlq_total", "Messages sent to DLQ", ["reason"]
 )
 PROCESSING_DURATION = Histogram(
     "settlement_message_processing_duration_seconds",
     "Time spent processing a settlement message",
-    buckets=[0.01, 0.05, 0.1, 0.5, 1.0, 5.0, 10.0, 30.0]
+    buckets=[0.01, 0.05, 0.1, 0.5, 1.0, 5.0, 10.0, 30.0],
 )
 
 # Non-retryable errors — send straight to DLQ without retry
@@ -75,7 +74,7 @@ class SettlementConsumer:
         self._producer = AIOKafkaProducer(
             bootstrap_servers=KAFKA_BOOTSTRAP,
             value_serializer=lambda m: json.dumps(m).encode("utf-8"),
-            acks="all",            # Wait for all in-sync replicas
+            acks="all",  # Wait for all in-sync replicas
             enable_idempotence=True,
         )
         await self._consumer.start()
@@ -131,7 +130,9 @@ class SettlementConsumer:
 
         if retry_count >= MAX_RETRIES:
             # Already exhausted retries in a prior poll cycle
-            await self._send_to_dlq(msg, reason="max_retries_exceeded", retry_count=retry_count)
+            await self._send_to_dlq(
+                msg, reason="max_retries_exceeded", retry_count=retry_count
+            )
             await self._consumer.commit()
             await self._redis.delete(retry_key)
             return
@@ -210,7 +211,9 @@ class SettlementConsumer:
                     await self._redis.delete(retry_key)
                     MESSAGES_PROCESSED.labels(status="dlq").inc()
                 else:
-                    backoff = RETRY_BACKOFF[min(retry_count - 1, len(RETRY_BACKOFF) - 1)]
+                    backoff = RETRY_BACKOFF[
+                        min(retry_count - 1, len(RETRY_BACKOFF) - 1)
+                    ]
                     logger.warning(
                         "settlement_message_retry",
                         error=str(e),
@@ -303,6 +306,7 @@ async def main():
         asyncio.create_task(consumer.stop())
 
     import signal
+
     loop.add_signal_handler(signal.SIGTERM, shutdown_handler)
     loop.add_signal_handler(signal.SIGINT, shutdown_handler)
 

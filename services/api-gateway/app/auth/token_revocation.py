@@ -13,10 +13,9 @@ Graceful degradation:
 
 PCI DSS: Token revocation is required for access control (Requirement 8.2.6).
 """
-import asyncio
+
 import math
 from datetime import datetime, timezone
-from typing import Optional
 import structlog
 from redis.asyncio import Redis
 from redis.exceptions import RedisError
@@ -104,7 +103,6 @@ class RedisTokenRevocationStore:
 
         Returns: count of per-jti revocations (from active session tracking).
         """
-        key = f"{self.MERCHANT_REVOKE_ZSET}{merchant_id}"
         timestamp = issued_before.timestamp()
 
         try:
@@ -122,13 +120,17 @@ class RedisTokenRevocationStore:
             )
             return 1
         except RedisError as e:
-            logger.error("merchant_revocation_redis_error", merchant_id=merchant_id, error=str(e))
+            logger.error(
+                "merchant_revocation_redis_error", merchant_id=merchant_id, error=str(e)
+            )
             raise
 
     async def is_merchant_revoked(self, merchant_id: str, issued_at: datetime) -> bool:
         """Check if a merchant's tokens were bulk-revoked."""
         try:
-            watermark_str = await self._redis.get(f"revoked:merchant:watermark:{merchant_id}")
+            watermark_str = await self._redis.get(
+                f"revoked:merchant:watermark:{merchant_id}"
+            )
             if watermark_str is None:
                 return False
             watermark = float(watermark_str)

@@ -1,4 +1,5 @@
 """Merchant domain model."""
+
 from uuid import uuid4
 from datetime import datetime
 from sqlalchemy import Column, String, Boolean, DateTime, JSON, Integer, Index
@@ -16,7 +17,7 @@ class Merchant(Base):
     business_type = Column(String(50), nullable=True)
     status = Column(String(30), default="PENDING_VERIFICATION")
     plan = Column(String(20), default="basic")
-    country = Column(String(2), nullable=False)   # ISO 3166-1 alpha-2
+    country = Column(String(2), nullable=False)  # ISO 3166-1 alpha-2
     currency = Column(String(3), default="USD")
     gateway_preferences = Column(JSON, default=dict)
     routing_rules = Column(JSON, default=dict)

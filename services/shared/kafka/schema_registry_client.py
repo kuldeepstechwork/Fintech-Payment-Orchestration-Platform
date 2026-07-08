@@ -23,9 +23,10 @@ Cache behavior:
 - On cache miss, the Glue API is called and the result is stored
 - On Glue API failure, the caller falls back to unvalidated publish (logged)
 """
+
 import json
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Any, Dict, Optional
 
 import boto3
@@ -100,7 +101,6 @@ PAYMENT_EVENT_SCHEMAS: Dict[str, Dict[str, Any]] = {
         },
         "additionalProperties": False,
     },
-
     "PaymentAuthorized": {
         "$schema": "http://json-schema.org/draft-07/schema#",
         "title": "PaymentAuthorized",
@@ -141,7 +141,6 @@ PAYMENT_EVENT_SCHEMAS: Dict[str, Dict[str, Any]] = {
         },
         "additionalProperties": False,
     },
-
     "PaymentCaptured": {
         "$schema": "http://json-schema.org/draft-07/schema#",
         "title": "PaymentCaptured",
@@ -190,7 +189,6 @@ PAYMENT_EVENT_SCHEMAS: Dict[str, Dict[str, Any]] = {
         },
         "additionalProperties": False,
     },
-
     "PaymentFailed": {
         "$schema": "http://json-schema.org/draft-07/schema#",
         "title": "PaymentFailed",
@@ -239,7 +237,6 @@ PAYMENT_EVENT_SCHEMAS: Dict[str, Dict[str, Any]] = {
         },
         "additionalProperties": False,
     },
-
     "SettlementBatchCreated": {
         "$schema": "http://json-schema.org/draft-07/schema#",
         "title": "SettlementBatchCreated",
@@ -295,7 +292,6 @@ PAYMENT_EVENT_SCHEMAS: Dict[str, Dict[str, Any]] = {
         },
         "additionalProperties": False,
     },
-
     "NotificationSent": {
         "$schema": "http://json-schema.org/draft-07/schema#",
         "title": "NotificationSent",
@@ -351,6 +347,7 @@ PAYMENT_EVENT_SCHEMAS: Dict[str, Dict[str, Any]] = {
 @dataclass
 class CachedSchema:
     """An in-memory cached schema entry with TTL."""
+
     schema: Dict[str, Any]
     arn: str
     fetched_at: float
@@ -612,7 +609,11 @@ class GlueSchemaRegistryClient:
         """
         if event_type:
             removed = self._cache.pop(event_type, None)
-            logger.info("schema_cache_invalidated", event_type=event_type, had_entry=removed is not None)
+            logger.info(
+                "schema_cache_invalidated",
+                event_type=event_type,
+                had_entry=removed is not None,
+            )
         else:
             count = len(self._cache)
             self._cache.clear()

@@ -22,6 +22,7 @@ Usage:
     )
     await consumer.run()
 """
+
 import os
 import asyncio
 import json
@@ -80,7 +81,13 @@ CIRCUIT_BREAKER_STATE = Gauge(
 
 # Errors that indicate a permanently bad message — retry will not help.
 # Subclasses may extend this tuple.
-DEFAULT_NON_RETRYABLE = (ValueError, KeyError, json.JSONDecodeError, TypeError, AttributeError)
+DEFAULT_NON_RETRYABLE = (
+    ValueError,
+    KeyError,
+    json.JSONDecodeError,
+    TypeError,
+    AttributeError,
+)
 
 # Default exponential backoff schedule (seconds)
 DEFAULT_RETRY_BACKOFF = [1, 5, 25]
@@ -172,7 +179,7 @@ class BaseKafkaConsumer(abc.ABC):
             self.topic,
             bootstrap_servers=self._bootstrap,
             group_id=self.group_id,
-            enable_auto_commit=False,       # Manual commit — exactly-once semantics
+            enable_auto_commit=False,  # Manual commit — exactly-once semantics
             auto_offset_reset="earliest",
             value_deserializer=lambda m: json.loads(m.decode("utf-8")),
             max_poll_records=100,
@@ -251,13 +258,17 @@ class BaseKafkaConsumer(abc.ABC):
 
         # Guard: already exceeded retries in a previous poll cycle
         if retry_count >= self.max_retries:
-            await self._send_to_dlq(msg, reason="max_retries_exceeded", retry_count=retry_count)
+            await self._send_to_dlq(
+                msg, reason="max_retries_exceeded", retry_count=retry_count
+            )
             await self._consumer.commit()
             await self._redis.delete(retry_key)
             return
 
         # Extract distributed trace context propagated via Kafka headers
-        headers = {k: v.decode("utf-8", errors="replace") for k, v in (msg.headers or [])}
+        headers = {
+            k: v.decode("utf-8", errors="replace") for k, v in (msg.headers or [])
+        }
         otel_ctx = extract(headers)
 
         start_time = time.monotonic()
@@ -272,8 +283,9 @@ class BaseKafkaConsumer(abc.ABC):
             span.set_attribute("messaging.kafka.consumer_group", self.group_id)
             span.set_attribute("messaging.kafka.partition", msg.partition)
             span.set_attribute("messaging.kafka.offset", msg.offset)
-            span.set_attribute("messaging.kafka.message_key",
-                               msg.key.decode() if msg.key else "")
+            span.set_attribute(
+                "messaging.kafka.message_key", msg.key.decode() if msg.key else ""
+            )
 
             try:
                 await self.process_message(msg.value, msg)
@@ -362,9 +374,7 @@ class BaseKafkaConsumer(abc.ABC):
     # DLQ
     # ─────────────────────────────────────────────────────────────────────────
 
-    async def _send_to_dlq(
-        self, msg, reason: str, retry_count: int = 0
-    ) -> None:
+    async def _send_to_dlq(self, msg, reason: str, retry_count: int = 0) -> None:
         """
         Send a failed message to the dead letter queue.
 
@@ -378,16 +388,13 @@ class BaseKafkaConsumer(abc.ABC):
             "original_key": msg.key.decode() if msg.key else None,
             "original_value": msg.value,
             "original_headers": {
-                k: v.decode("utf-8", errors="replace")
-                for k, v in (msg.headers or [])
+                k: v.decode("utf-8", errors="replace") for k, v in (msg.headers or [])
             },
             "failure_reason": reason,
             "retry_count": retry_count,
             "consumer_group": self.group_id,
             "failed_at": time.time(),
-            "failed_at_iso": time.strftime(
-                "%Y-%m-%dT%H:%M:%SZ", time.gmtime()
-            ),
+            "failed_at_iso": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
         }
         try:
             await self._producer.send(self.dlq_topic, value=dlq_payload)

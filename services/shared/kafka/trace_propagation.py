@@ -24,6 +24,7 @@ Trace propagation flow:
     7. Consumer starts a new CHILD span using the extracted context
     8. Jaeger shows HTTP span → Consumer span as a single connected trace
 """
+
 from contextlib import contextmanager
 from typing import Dict, Generator, List, Optional, Tuple
 
@@ -31,7 +32,7 @@ import structlog
 from opentelemetry import context, trace
 from opentelemetry.context import Context
 from opentelemetry.propagate import extract, inject
-from opentelemetry.trace import Link, SpanKind
+from opentelemetry.trace import SpanKind
 
 logger = structlog.get_logger(__name__)
 
@@ -56,8 +57,14 @@ class KafkaHeadersCarrier:
         if headers:
             for key, value in headers:
                 try:
-                    str_key = key.decode("utf-8") if isinstance(key, bytes) else str(key)
-                    str_val = value.decode("utf-8") if isinstance(value, bytes) else str(value)
+                    str_key = (
+                        key.decode("utf-8") if isinstance(key, bytes) else str(key)
+                    )
+                    str_val = (
+                        value.decode("utf-8")
+                        if isinstance(value, bytes)
+                        else str(value)
+                    )
                     self._headers[str_key] = str_val
                 except Exception as exc:
                     logger.warning(
@@ -163,7 +170,9 @@ def extract_trace_context(
     HTTP request span, giving full end-to-end visibility.
     """
     if not kafka_headers:
-        logger.debug("extract_trace_context: no headers provided, using current context")
+        logger.debug(
+            "extract_trace_context: no headers provided, using current context"
+        )
         return context.get_current()
 
     carrier = KafkaHeadersCarrier(kafka_headers)
