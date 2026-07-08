@@ -1,0 +1,303 @@
+# Business-layer Prometheus Alerts
+# These alerts fire on business metrics, not just infrastructure.
+# A healthy infrastructure with a broken payment flow is still an incident.
+
+groups:
+  - name: payment_business_critical
+    rules:
+
+      # ─── AUTHORIZATION RATE ─────────────────────────────────────────────────
+      # If the authorization rate drops below 75%, something is critically wrong:
+      # fraud scoring, gateway routing, or card network connectivity.
+
+      - alert: AuthorizationRateDecline
+        expr: |
+          (
+            sum(rate(payment_authorized_total[5m]))
+            / sum(rate(payment_initiated_total[5m]))
+          ) < 0.75
+        for: 5m
+        labels:
+          severity: critical
+          team: payments
+          category: business
+        annotations:
+          summary: "Authorization rate dropped below 75%"
+          description: |
+            Payment authorization rate is {{ $value | humanizePercentage }} (threshold: 75%).
+            This indicates possible gateway issues, fraud system misconfiguration,
+            or a card network outage. Immediate investigation required.
+          runbook: "https://runbooks.internal/payments/authorization-rate-decline"
+          dashboard: "https://grafana.internal/d/business-metrics"
+
+      # ─── REVENUE VELOCITY ───────────────────────────────────────────────────
+      # Zero payments captured during business hours is a hard stop — revenue is halted.
+
+      - alert: RevenueVelocityAnomaly
+        expr: |
+          (
+            sum(rate(payment_captured_total[10m])) == 0
+          )
+          AND ON() (hour() >= 9 AND hour() < 18)
+        for: 10m
+        labels:
+          severity: critical
+          team: payments
+          category: business
+        annotations:
+          summary: "Zero payments captured for 10 minutes during business hours"
+          description: |
+            No payments have been captured in the last 10 minutes between 09:00-18:00 UTC.
+            This is a revenue-halting event. Check the capture flow, Kafka consumer lag,
+            and gateway connectivity immediately.
+          runbook: "https://runbooks.internal/payments/revenue-velocity-anomaly"
+          dashboard: "https://grafana.internal/d/business-metrics"
+
+      # ─── REFUND RATE ────────────────────────────────────────────────────────
+      # Refund spike may indicate fraud, fulfillment failure, or a product defect.
+
+      - alert: RefundRateSpike
+        expr: |
+          (
+            sum(increase(payment_refunded_total[1h]))
+            / sum(increase(payment_captured_total[1h]))
+          ) > 0.05
+        for: 10m
+        labels:
+          severity: warning
+          team: payments
+          category: business
+        annotations:
+          summary: "Refund rate exceeded 5% of captured payments in last hour"
+          description: |
+            Refund rate is {{ $value | humanizePercentage }} over the last hour (threshold: 5%).
+            Elevated refunds may indicate fraudulent activity, product/fulfillment issues,
+            or a systemic payment processing error.
+          runbook: "https://runbooks.internal/payments/refund-rate-spike"
+          dashboard: "https://grafana.internal/d/business-metrics"
+
+      # ─── SETTLEMENT RECONCILIATION ──────────────────────────────────────────
+      # Settlement amount must equal sum of captured payments. Any mismatch is a
+      # financial discrepancy that must be resolved before end-of-day.
+
+      - alert: SettlementReconciliationMismatch
+        expr: |
+          abs(
+            settlement_batch_amount_total
+            - sum(payment_captured_amount_total)
+          ) > 0
+        for: 5m
+        labels:
+          severity: critical
+          team: finance
+          category: reconciliation
+        annotations:
+          summary: "Settlement amount does not match sum of captured payments"
+          description: |
+            Discrepancy detected: settlement_amount={{ $value }} does not equal
+            sum of captured payment amounts. This is a financial integrity issue
+            requiring immediate reconciliation before settlement cutoff.
+          runbook: "https://runbooks.internal/payments/settlement-reconciliation-mismatch"
+          dashboard: "https://grafana.internal/d/settlement-dashboard"
+
+      # ─── PER-TENANT SLA ─────────────────────────────────────────────────────
+      # Enterprise tenants have contractual SLAs. Per-tenant P99 breach is a
+      # contract violation even if aggregate metrics look healthy.
+
+      - alert: PerTenantSLABreach
+        expr: |
+          histogram_quantile(0.99,
+            sum(rate(http_request_duration_seconds_bucket{service="payment-service"}[5m]))
+            by (le, tenant_id)
+          ) > 0.500
+        for: 5m
+        labels:
+          severity: warning
+          team: platform
+          category: sla
+        annotations:
+          summary: "P99 latency exceeded 500ms for tenant {{ $labels.tenant_id }}"
+          description: |
+            Tenant {{ $labels.tenant_id }} is experiencing P99 latency of
+            {{ $value | humanizeDuration }}, exceeding the 500ms SLA threshold.
+            This may constitute a contractual SLA breach for enterprise customers.
+          runbook: "https://runbooks.internal/payments/per-tenant-sla-breach"
+          dashboard: "https://grafana.internal/d/tenant-dashboard"
+
+  - name: payment_infrastructure_business
+    rules:
+
+      # ─── DLQ DEPTH ──────────────────────────────────────────────────────────
+      # Growing DLQ means failed events that are not being retried.
+      # At >500 messages, manual intervention or replay is required.
+
+      - alert: DLQDepthWarning
+        expr: |
+          sum(kafka_consumer_group_lag{topic=~".*\\.dlq"}) > 100
+        for: 5m
+        labels:
+          severity: warning
+          team: platform
+          category: messaging
+        annotations:
+          summary: "Dead Letter Queue depth exceeded 100 messages"
+          description: |
+            DLQ total depth is {{ $value }} messages (threshold: 100).
+            Events in the DLQ are not being processed. Review failed messages
+            and determine if a replay is needed.
+          runbook: "https://runbooks.internal/kafka/dlq-depth"
+          dashboard: "https://grafana.internal/d/kafka-dashboard"
+
+      - alert: DLQDepthCritical
+        expr: |
+          sum(kafka_consumer_group_lag{topic=~".*\\.dlq"}) > 500
+        for: 5m
+        labels:
+          severity: critical
+          team: platform
+          category: messaging
+        annotations:
+          summary: "Dead Letter Queue depth exceeded 500 messages — replay required"
+          description: |
+            DLQ total depth is {{ $value }} messages (threshold: 500).
+            Critical backlog in DLQ. Manual replay or intervention required immediately.
+            This may indicate a downstream consumer outage or schema incompatibility.
+          runbook: "https://runbooks.internal/kafka/dlq-depth-critical"
+          dashboard: "https://grafana.internal/d/kafka-dashboard"
+
+      # ─── AI OPS HEALTH ──────────────────────────────────────────────────────
+      # If the AI Ops agent is degraded, automated remediation will not fire.
+      # Operators must be notified so they can handle incidents manually.
+
+      - alert: AIOpsDegraded
+        expr: |
+          (
+            sum(rate(ai_ops_request_errors_total[5m]))
+            / sum(rate(ai_ops_requests_total[5m]))
+          ) > 0.50
+        for: 5m
+        labels:
+          severity: warning
+          team: platform
+          category: aiops
+        annotations:
+          summary: "AI Ops agent error rate exceeded 50%"
+          description: |
+            AI Ops agent error rate is {{ $value | humanizePercentage }} over last 5m (threshold: 50%).
+            Automated incident remediation may be impaired. Operators should handle
+            incidents manually until the AI Ops service recovers.
+          runbook: "https://runbooks.internal/aiops/degraded"
+          dashboard: "https://grafana.internal/d/aiops-dashboard"
+
+      # ─── GATEWAY ACCEPTANCE RATE ────────────────────────────────────────────
+      # Each gateway has an acceptance rate. Below 60% means the gateway is
+      # rejecting too many transactions and traffic should be rerouted.
+
+      - alert: GatewayAcceptanceRateDrop
+        expr: |
+          (
+            sum(rate(payment_gateway_authorized_total[5m])) by (gateway)
+            / sum(rate(payment_gateway_attempts_total[5m])) by (gateway)
+          ) < 0.60
+        for: 5m
+        labels:
+          severity: critical
+          team: payments
+          category: gateway
+        annotations:
+          summary: "Gateway {{ $labels.gateway }} acceptance rate dropped below 60%"
+          description: |
+            Gateway {{ $labels.gateway }} acceptance rate is {{ $value | humanizePercentage }}
+            (threshold: 60%). Traffic should be rerouted to alternative gateways.
+            Check gateway health dashboard and contact gateway provider if needed.
+          runbook: "https://runbooks.internal/payments/gateway-acceptance-drop"
+          dashboard: "https://grafana.internal/d/gateway-dashboard"
+
+      # ─── FRAUD CHECK TIMEOUTS ───────────────────────────────────────────────
+      # Fraud check timeouts either block payments or bypass fraud protection,
+      # both of which are unacceptable outcomes.
+
+      - alert: FraudCheckTimeoutSpike
+        expr: |
+          (
+            sum(rate(fraud_check_timeout_total[5m]))
+            / sum(rate(fraud_check_total[5m]))
+          ) > 0.01
+        for: 5m
+        labels:
+          severity: warning
+          team: fraud
+          category: fraud
+        annotations:
+          summary: "Fraud check timeout rate exceeded 1%"
+          description: |
+            Fraud check timeout rate is {{ $value | humanizePercentage }} over last 5m (threshold: 1%).
+            Timeouts may be allowing fraudulent transactions through (fail-open)
+            or blocking legitimate payments (fail-closed). Investigate fraud service health.
+          runbook: "https://runbooks.internal/fraud/timeout-spike"
+          dashboard: "https://grafana.internal/d/fraud-dashboard"
+
+  - name: payment_kafka_alerts
+    rules:
+
+      # ─── KAFKA CONSUMER LAG ─────────────────────────────────────────────────
+      # Consumer lag > 10,000 means processing is falling behind.
+      # This leads to delayed settlements, notifications, and reconciliation.
+
+      - alert: KafkaConsumerLagSpiking
+        expr: |
+          sum(kafka_consumer_group_lag) by (consumer_group, topic) > 10000
+        for: 5m
+        labels:
+          severity: warning
+          team: platform
+          category: messaging
+        annotations:
+          summary: "Kafka consumer lag exceeded 10,000 for {{ $labels.consumer_group }}/{{ $labels.topic }}"
+          description: |
+            Consumer group {{ $labels.consumer_group }} on topic {{ $labels.topic }}
+            has a lag of {{ $value }} messages (threshold: 10,000).
+            Processing is falling behind. Check consumer pod health and scaling.
+          runbook: "https://runbooks.internal/kafka/consumer-lag"
+          dashboard: "https://grafana.internal/d/kafka-dashboard"
+
+      # ─── DEAD LETTER QUEUE NEW MESSAGES ────────────────────────────────────
+      # Any new DLQ messages indicate failed event processing that needs attention.
+
+      - alert: DeadLetterQueueAlert
+        expr: |
+          sum(increase(kafka_topic_messages_total{topic=~".*\\.dlq"}[5m])) by (topic) > 0
+        for: 2m
+        labels:
+          severity: warning
+          team: platform
+          category: messaging
+        annotations:
+          summary: "New messages appearing in DLQ topic {{ $labels.topic }}"
+          description: |
+            {{ $value }} new messages have been written to DLQ topic {{ $labels.topic }}
+            in the last 5 minutes. Review the DLQ for failed event details and
+            determine root cause before initiating a replay.
+          runbook: "https://runbooks.internal/kafka/dlq-new-messages"
+          dashboard: "https://grafana.internal/d/kafka-dashboard"
+
+      # ─── DEBEZIUM REPLICATION LAG ───────────────────────────────────────────
+      # Debezium CDC lag > 30s means the outbox events are delayed reaching Kafka.
+      # This delays downstream processing for all event-driven consumers.
+
+      - alert: DebeziumReplicationLag
+        expr: |
+          debezium_connector_source_record_lag_seconds > 30
+        for: 5m
+        labels:
+          severity: warning
+          team: platform
+          category: cdc
+        annotations:
+          summary: "Debezium connector replication lag exceeded 30 seconds"
+          description: |
+            Debezium connector {{ $labels.connector }} is {{ $value }}s behind
+            the database WAL (threshold: 30s). Outbox events are delayed reaching Kafka.
+            Check connector status and Aurora WAL retention settings.
+          runbook: "https://runbooks.internal/debezium/replication-lag"
+          dashboard: "https://grafana.internal/d/cdc-dashboard"

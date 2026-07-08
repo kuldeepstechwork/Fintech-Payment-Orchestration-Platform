@@ -1,0 +1,201 @@
+# SLO Error Budget Burn Rate Alerts
+# Based on Google SRE multi-window, multi-burn-rate approach
+# Target SLO: 99.99% availability = 0.01% error budget
+# Monthly budget: 4.32 minutes of downtime at 100 req/s = 25,900 bad requests
+
+groups:
+  - name: payment_slo_availability
+    rules:
+      # ─── AVAILABILITY SLO ───────────────────────────────────────────────────
+
+      # Fast burn (1h): consuming error budget at 14.4x rate → exhausted in ~1 hour
+      # Action: PAGE immediately
+      - alert: PaymentSLOFastBurn
+        expr: |
+          (
+            sum(rate(http_requests_total{service="payment-service",status=~"5.."}[1h]))
+            / sum(rate(http_requests_total{service="payment-service"}[1h]))
+          ) > (14.4 * 0.0001)
+          AND
+          (
+            sum(rate(http_requests_total{service="payment-service",status=~"5.."}[5m]))
+            / sum(rate(http_requests_total{service="payment-service"}[5m]))
+          ) > (14.4 * 0.0001)
+        for: 2m
+        labels:
+          severity: page
+          slo: payment_availability
+          window: fast
+        annotations:
+          summary: "PAYMENT SLO: Fast burn — error budget exhausted in ~1 hour"
+          description: |
+            Error rate is {{ $value | humanizePercentage }} over last 1h.
+            At this rate, the monthly 99.99% SLO error budget is exhausted in ~1 hour.
+            Immediate action required.
+          runbook: "https://runbooks.internal/slo/payment-fast-burn"
+          dashboard: "https://grafana.internal/d/slo-dashboard"
+
+      # Medium burn (6h): consuming budget at 6x rate → exhausted in ~5 hours
+      # Action: PAGE with lower urgency
+      - alert: PaymentSLOMediumBurn
+        expr: |
+          (
+            sum(rate(http_requests_total{service="payment-service",status=~"5.."}[6h]))
+            / sum(rate(http_requests_total{service="payment-service"}[6h]))
+          ) > (6 * 0.0001)
+          AND
+          (
+            sum(rate(http_requests_total{service="payment-service",status=~"5.."}[30m]))
+            / sum(rate(http_requests_total{service="payment-service"}[30m]))
+          ) > (6 * 0.0001)
+        for: 15m
+        labels:
+          severity: page
+          slo: payment_availability
+          window: medium
+        annotations:
+          summary: "PAYMENT SLO: Medium burn — error budget exhausted in ~5 hours"
+          description: |
+            Error rate is {{ $value | humanizePercentage }} over last 6h.
+            At this rate, the monthly 99.99% SLO error budget will be exhausted in ~5 hours.
+          runbook: "https://runbooks.internal/slo/payment-medium-burn"
+          dashboard: "https://grafana.internal/d/slo-dashboard"
+
+      # Slow burn (1d): consuming budget at 3x rate → exhausted in ~10 days
+      # Action: Create ticket
+      - alert: PaymentSLOSlowBurn
+        expr: |
+          (
+            sum(rate(http_requests_total{service="payment-service",status=~"5.."}[1d]))
+            / sum(rate(http_requests_total{service="payment-service"}[1d]))
+          ) > (3 * 0.0001)
+          AND
+          (
+            sum(rate(http_requests_total{service="payment-service",status=~"5.."}[2h]))
+            / sum(rate(http_requests_total{service="payment-service"}[2h]))
+          ) > (3 * 0.0001)
+        for: 1h
+        labels:
+          severity: warning
+          slo: payment_availability
+          window: slow
+        annotations:
+          summary: "PAYMENT SLO: Slow burn — ticket required before budget exhausted"
+          description: |
+            Error rate is {{ $value | humanizePercentage }} over last 1d.
+            At this rate, error budget will be exhausted in ~10 days. Create a ticket.
+          runbook: "https://runbooks.internal/slo/payment-slow-burn"
+          dashboard: "https://grafana.internal/d/slo-dashboard"
+
+      # Trend burn (3d): consuming budget at 1x rate → will exhaust on time
+      # Action: Engineering awareness
+      - alert: PaymentSLOTrendBurn
+        expr: |
+          (
+            sum(rate(http_requests_total{service="payment-service",status=~"5.."}[3d]))
+            / sum(rate(http_requests_total{service="payment-service"}[3d]))
+          ) > (1 * 0.0001)
+        for: 3h
+        labels:
+          severity: info
+          slo: payment_availability
+          window: trend
+        annotations:
+          summary: "PAYMENT SLO: Trend — error budget consumption at nominal rate"
+          description: |
+            Error rate is {{ $value | humanizePercentage }} over last 3d.
+            Budget is being consumed at a steady rate. Monitor for improvement.
+          runbook: "https://runbooks.internal/slo/payment-trend-burn"
+          dashboard: "https://grafana.internal/d/slo-dashboard"
+
+      # ─── P99 LATENCY SLO ────────────────────────────────────────────────────
+      # Target: P99 < 200ms for 99% of requests
+
+      - alert: PaymentP99LatencyFastBurn
+        expr: |
+          histogram_quantile(0.99,
+            sum(rate(http_request_duration_seconds_bucket{service="payment-service"}[1h])) by (le)
+          ) > 0.200
+        for: 5m
+        labels:
+          severity: page
+          slo: payment_latency
+          window: fast
+        annotations:
+          summary: "PAYMENT P99 latency SLO: P99 exceeds 200ms"
+          description: |
+            Current P99 latency is {{ $value | humanizeDuration }}, exceeding the 200ms SLO target.
+            Immediate investigation required.
+          runbook: "https://runbooks.internal/slo/payment-latency"
+          dashboard: "https://grafana.internal/d/slo-dashboard"
+
+      - alert: PaymentP99LatencyMediumBurn
+        expr: |
+          histogram_quantile(0.99,
+            sum(rate(http_request_duration_seconds_bucket{service="payment-service"}[6h])) by (le)
+          ) > 0.150
+        for: 30m
+        labels:
+          severity: warning
+          slo: payment_latency
+          window: medium
+        annotations:
+          summary: "PAYMENT P99 latency trending toward SLO breach (150ms warning threshold)"
+          description: |
+            Current P99 latency is {{ $value | humanizeDuration }} over 6h window.
+            Warning threshold is 150ms; SLO breach at 200ms. Investigate before it worsens.
+          runbook: "https://runbooks.internal/slo/payment-latency"
+          dashboard: "https://grafana.internal/d/slo-dashboard"
+
+      # ─── ERROR BUDGET RECORDING RULES ───────────────────────────────────────
+
+      - record: payment:slo:error_rate_1h
+        expr: |
+          sum(rate(http_requests_total{service="payment-service",status=~"5.."}[1h]))
+          / sum(rate(http_requests_total{service="payment-service"}[1h]))
+
+      - record: payment:slo:error_rate_5m
+        expr: |
+          sum(rate(http_requests_total{service="payment-service",status=~"5.."}[5m]))
+          / sum(rate(http_requests_total{service="payment-service"}[5m]))
+
+      - record: payment:slo:error_rate_6h
+        expr: |
+          sum(rate(http_requests_total{service="payment-service",status=~"5.."}[6h]))
+          / sum(rate(http_requests_total{service="payment-service"}[6h]))
+
+      - record: payment:slo:error_rate_1d
+        expr: |
+          sum(rate(http_requests_total{service="payment-service",status=~"5.."}[1d]))
+          / sum(rate(http_requests_total{service="payment-service"}[1d]))
+
+      - record: payment:slo:error_budget_remaining_ratio
+        expr: |
+          1 - (
+            sum(increase(http_requests_total{service="payment-service",status=~"5.."}[30d]))
+            / (sum(increase(http_requests_total{service="payment-service"}[30d])) * 0.0001)
+          )
+
+      - record: payment:slo:burn_rate_1h
+        expr: |
+          payment:slo:error_rate_1h / 0.0001
+
+      - record: payment:slo:burn_rate_6h
+        expr: |
+          payment:slo:error_rate_6h / 0.0001
+
+      - record: payment:slo:burn_rate_1d
+        expr: |
+          payment:slo:error_rate_1d / 0.0001
+
+      - record: payment:slo:p99_latency_1h
+        expr: |
+          histogram_quantile(0.99,
+            sum(rate(http_request_duration_seconds_bucket{service="payment-service"}[1h])) by (le)
+          )
+
+      - record: payment:slo:p99_latency_5m
+        expr: |
+          histogram_quantile(0.99,
+            sum(rate(http_request_duration_seconds_bucket{service="payment-service"}[5m])) by (le)
+          )

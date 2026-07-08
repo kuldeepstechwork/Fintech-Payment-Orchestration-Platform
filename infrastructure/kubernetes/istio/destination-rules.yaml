@@ -1,0 +1,214 @@
+# Istio DestinationRules for the payment-platform namespace
+#
+# Each rule enforces:
+#   - ISTIO_MUTUAL TLS for all outbound traffic (mTLS with Istio-issued certs)
+#   - Connection pooling to prevent cascade failures
+#   - Outlier detection to automatically eject unhealthy instances
+#
+# ISTIO_MUTUAL vs MUTUAL:
+#   ISTIO_MUTUAL uses Istio-provisioned certificates automatically.
+#   MUTUAL requires manually providing client certificates.
+#   Always use ISTIO_MUTUAL within the mesh.
+
+---
+apiVersion: networking.istio.io/v1beta1
+kind: DestinationRule
+metadata:
+  name: api-gateway
+  namespace: payment-platform
+spec:
+  host: api-gateway.payment-platform.svc.cluster.local
+  trafficPolicy:
+    tls:
+      mode: ISTIO_MUTUAL
+    connectionPool:
+      http:
+        http1MaxPendingRequests: 100
+        http2MaxRequests: 1000
+        idleTimeout: 90s
+        h2UpgradePolicy: UPGRADE
+      tcp:
+        connectTimeout: 5s
+        maxConnections: 100
+    outlierDetection:
+      consecutive5xxErrors: 5
+      interval: 30s
+      baseEjectionTime: 30s
+      maxEjectionPercent: 50
+      minHealthPercent: 30
+      splitExternalLocalOriginErrors: true
+
+---
+apiVersion: networking.istio.io/v1beta1
+kind: DestinationRule
+metadata:
+  name: payment-service
+  namespace: payment-platform
+spec:
+  host: payment-service.payment-platform.svc.cluster.local
+  trafficPolicy:
+    tls:
+      mode: ISTIO_MUTUAL
+    connectionPool:
+      http:
+        http1MaxPendingRequests: 100
+        http2MaxRequests: 1000
+        idleTimeout: 90s
+        h2UpgradePolicy: UPGRADE
+      tcp:
+        connectTimeout: 5s
+        maxConnections: 200
+    outlierDetection:
+      consecutive5xxErrors: 5
+      interval: 30s
+      baseEjectionTime: 30s
+      maxEjectionPercent: 50
+      minHealthPercent: 30
+      splitExternalLocalOriginErrors: true
+  subsets:
+    - name: stable
+      labels:
+        version: stable
+    - name: canary
+      labels:
+        version: canary
+
+---
+apiVersion: networking.istio.io/v1beta1
+kind: DestinationRule
+metadata:
+  name: settlement-service
+  namespace: payment-platform
+spec:
+  host: settlement-service.payment-platform.svc.cluster.local
+  trafficPolicy:
+    tls:
+      mode: ISTIO_MUTUAL
+    connectionPool:
+      http:
+        http1MaxPendingRequests: 100
+        http2MaxRequests: 1000
+        idleTimeout: 120s
+        h2UpgradePolicy: UPGRADE
+      tcp:
+        connectTimeout: 5s
+        maxConnections: 100
+    outlierDetection:
+      consecutive5xxErrors: 5
+      interval: 30s
+      baseEjectionTime: 30s
+      maxEjectionPercent: 50
+      minHealthPercent: 30
+      splitExternalLocalOriginErrors: true
+
+---
+apiVersion: networking.istio.io/v1beta1
+kind: DestinationRule
+metadata:
+  name: notification-service
+  namespace: payment-platform
+spec:
+  host: notification-service.payment-platform.svc.cluster.local
+  trafficPolicy:
+    tls:
+      mode: ISTIO_MUTUAL
+    connectionPool:
+      http:
+        http1MaxPendingRequests: 100
+        http2MaxRequests: 1000
+        idleTimeout: 60s
+        h2UpgradePolicy: UPGRADE
+      tcp:
+        connectTimeout: 5s
+        maxConnections: 50
+    outlierDetection:
+      consecutive5xxErrors: 5
+      interval: 30s
+      baseEjectionTime: 30s
+      maxEjectionPercent: 50
+      minHealthPercent: 30
+      splitExternalLocalOriginErrors: true
+
+---
+apiVersion: networking.istio.io/v1beta1
+kind: DestinationRule
+metadata:
+  name: audit-service
+  namespace: payment-platform
+spec:
+  host: audit-service.payment-platform.svc.cluster.local
+  trafficPolicy:
+    tls:
+      mode: ISTIO_MUTUAL
+    connectionPool:
+      http:
+        http1MaxPendingRequests: 100
+        http2MaxRequests: 1000
+        idleTimeout: 60s
+        h2UpgradePolicy: UPGRADE
+      tcp:
+        connectTimeout: 3s
+        maxConnections: 200
+    outlierDetection:
+      consecutive5xxErrors: 5
+      interval: 30s
+      baseEjectionTime: 30s
+      maxEjectionPercent: 50
+      minHealthPercent: 30
+      splitExternalLocalOriginErrors: true
+
+---
+apiVersion: networking.istio.io/v1beta1
+kind: DestinationRule
+metadata:
+  name: merchant-service
+  namespace: payment-platform
+spec:
+  host: merchant-service.payment-platform.svc.cluster.local
+  trafficPolicy:
+    tls:
+      mode: ISTIO_MUTUAL
+    connectionPool:
+      http:
+        http1MaxPendingRequests: 100
+        http2MaxRequests: 1000
+        idleTimeout: 90s
+        h2UpgradePolicy: UPGRADE
+      tcp:
+        connectTimeout: 5s
+        maxConnections: 100
+    outlierDetection:
+      consecutive5xxErrors: 5
+      interval: 30s
+      baseEjectionTime: 30s
+      maxEjectionPercent: 50
+      minHealthPercent: 30
+      splitExternalLocalOriginErrors: true
+
+---
+apiVersion: networking.istio.io/v1beta1
+kind: DestinationRule
+metadata:
+  name: reconciliation-service
+  namespace: payment-platform
+spec:
+  host: reconciliation-service.payment-platform.svc.cluster.local
+  trafficPolicy:
+    tls:
+      mode: ISTIO_MUTUAL
+    connectionPool:
+      http:
+        http1MaxPendingRequests: 100
+        http2MaxRequests: 1000
+        idleTimeout: 300s   # Reconciliation jobs can be long-running
+        h2UpgradePolicy: UPGRADE
+      tcp:
+        connectTimeout: 5s
+        maxConnections: 50
+    outlierDetection:
+      consecutive5xxErrors: 5
+      interval: 30s
+      baseEjectionTime: 30s
+      maxEjectionPercent: 50
+      minHealthPercent: 30
+      splitExternalLocalOriginErrors: true

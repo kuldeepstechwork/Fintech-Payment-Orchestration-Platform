@@ -18,12 +18,14 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 import structlog
 from app.api.routes import router
+from app.redis_client import init_redis
 
 logger = structlog.get_logger(__name__)
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     logger.info("ai_ops_service_starting")
+    await init_redis()
     from app.rag.vector_store import initialize_vector_store
     await initialize_vector_store()
     logger.info("ai_ops_service_ready")

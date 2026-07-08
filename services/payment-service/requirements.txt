@@ -16,3 +16,5 @@ opentelemetry-exporter-jaeger==1.21.0
 prometheus-fastapi-instrumentator==7.0.0
 pyjwt==2.8.0
 python-dotenv==1.0.1
+boto3==1.34.100
+jsonschema==4.22.0

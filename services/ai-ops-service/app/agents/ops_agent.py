@@ -9,8 +9,15 @@ State machine with nodes:
 5. generate_response: Format response for operator
 
 The agent maintains conversation state across turns for complex investigations.
+
+Cost controls (Finding 7.1): model selection by query complexity (cheap
+gpt-4o-mini for routine ops queries, gpt-4o reserved for genuine RCA), a hard
+max_tokens/timeout on every call, and a Redis-backed daily token budget that
+rejects new requests once exceeded instead of calling OpenAI unboundedly.
 """
-from typing import TypedDict, Annotated, List, Optional, Dict, Any
+import os
+from datetime import datetime, timezone
+from typing import TypedDict, Annotated, List, Optional, Dict, Any, Literal
 from langgraph.graph import StateGraph, END
 from langgraph.prebuilt import ToolNode
 from langchain_openai import ChatOpenAI
@@ -25,12 +32,47 @@ from app.rag.retriever import retrieve_context
 
 logger = structlog.get_logger(__name__)
 
+QueryComplexity = Literal["simple", "medium", "complex"]
+
+MAX_RESPONSE_TOKENS = 2048
+LLM_TIMEOUT_SECONDS = 30
+DAILY_TOKEN_BUDGET = int(os.environ.get("AI_OPS_DAILY_TOKEN_BUDGET", "2000000"))
+
+
+def select_model(complexity: QueryComplexity) -> str:
+    """simple/medium ops queries -> cheap model; complex (RCA) -> gpt-4o."""
+    return {
+        "simple": "gpt-4o-mini",
+        "medium": "gpt-4o-mini",
+        "complex": "gpt-4o",
+    }.get(complexity, "gpt-4o-mini")
+
+
+def _extract_tokens(response) -> int:
+    """Read actual token usage from an AIMessage response, tolerant of langchain-openai version differences."""
+    usage = getattr(response, "usage_metadata", None)
+    if usage and usage.get("total_tokens"):
+        return usage["total_tokens"]
+    token_usage = (getattr(response, "response_metadata", None) or {}).get("token_usage") or {}
+    return token_usage.get("total_tokens", 0)
+
+
+def _budget_key() -> str:
+    return f"ai_ops:tokens:{datetime.now(timezone.utc).strftime('%Y-%m-%d')}"
+
+
+class TokenBudgetExceededError(Exception):
+    pass
+
+
 # LangGraph state definition
 class AgentState(TypedDict):
     messages: Annotated[List[BaseMessage], operator.add]
     context: Dict[str, Any]
     iteration: int
     final_response: Optional[str]
+    model: str
+    token_usage: Annotated[int, operator.add]
 
 
 SYSTEM_PROMPT = """You are PayOps AI, an expert SRE assistant for the Fintech Payment Orchestration Platform.
@@ -38,7 +80,7 @@ SYSTEM_PROMPT = """You are PayOps AI, an expert SRE assistant for the Fintech Pa
 Your capabilities:
 - Analyze production logs using search_logs and get_error_summary
 - Query Prometheus metrics using get_metric_values
-- Detect anomalies using get_anomalies  
+- Detect anomalies using get_anomalies
 - Trace payment flows using get_trace
 - Search runbooks and past incidents using knowledge base
 
@@ -49,7 +91,7 @@ When analyzing incidents:
 4. Provide actionable remediation steps
 5. Estimate customer impact
 
-Always be specific with time ranges and service names. 
+Always be specific with time ranges and service names.
 Format your response as: [SUMMARY] [ROOT CAUSE] [IMPACT] [REMEDIATION]
 """
 
@@ -60,13 +102,10 @@ class OpsAgent:
     Maintains context across conversation turns for complex investigations.
     """
 
-    def __init__(self, openai_api_key: str):
-        self.llm = ChatOpenAI(
-            model="gpt-4o",
-            api_key=openai_api_key,
-            temperature=0,      # Deterministic for operational context
-            streaming=True,
-        )
+    def __init__(self, openai_api_key: str, redis_client=None):
+        self._openai_api_key = openai_api_key
+        self._redis = redis_client
+        self._llms: Dict[str, tuple] = {}  # model name -> (llm, llm_with_tools)
         self.tools = [
             search_logs,
             get_error_summary,
@@ -75,8 +114,20 @@ class OpsAgent:
             get_trace,
             get_failed_traces,
         ]
-        self.llm_with_tools = self.llm.bind_tools(self.tools)
         self.graph = self._build_graph()
+
+    def _get_llm(self, model_name: str) -> tuple:
+        if model_name not in self._llms:
+            llm = ChatOpenAI(
+                model=model_name,
+                api_key=self._openai_api_key,
+                temperature=0,       # Deterministic for operational context
+                max_tokens=MAX_RESPONSE_TOKENS,
+                timeout=LLM_TIMEOUT_SECONDS,
+                streaming=True,
+            )
+            self._llms[model_name] = (llm, llm.bind_tools(self.tools))
+        return self._llms[model_name]
 
     def _build_graph(self) -> StateGraph:
         """Build the LangGraph state machine."""
@@ -107,9 +158,14 @@ class OpsAgent:
 
     async def _agent_node(self, state: AgentState) -> AgentState:
         """Main LLM reasoning node."""
+        _, llm_with_tools = self._get_llm(state["model"])
         messages = [SystemMessage(content=SYSTEM_PROMPT)] + state["messages"]
-        response = await self.llm_with_tools.ainvoke(messages)
-        return {"messages": [response], "iteration": state.get("iteration", 0) + 1}
+        response = await llm_with_tools.ainvoke(messages)
+        return {
+            "messages": [response],
+            "iteration": state.get("iteration", 0) + 1,
+            "token_usage": _extract_tokens(response),
+        }
 
     async def _rag_search_node(self, state: AgentState) -> AgentState:
         """Retrieve relevant runbooks and past incident context."""
@@ -123,13 +179,18 @@ class OpsAgent:
 
     async def _synthesize_node(self, state: AgentState) -> AgentState:
         """Generate final structured response."""
+        llm, _ = self._get_llm(state["model"])
         synthesis_prompt = HumanMessage(
             content="Based on all gathered data, provide your final analysis with: "
                     "[SUMMARY], [ROOT CAUSE], [CONFIDENCE], [CUSTOMER IMPACT], [REMEDIATION STEPS]"
         )
         messages = [SystemMessage(content=SYSTEM_PROMPT)] + state["messages"] + [synthesis_prompt]
-        response = await self.llm.ainvoke(messages)
-        return {"messages": [response], "final_response": response.content}
+        response = await llm.ainvoke(messages)
+        return {
+            "messages": [response],
+            "final_response": response.content,
+            "token_usage": _extract_tokens(response),
+        }
 
     def _route_after_agent(self, state: AgentState) -> str:
         """Decide next step based on LLM response."""
@@ -145,13 +206,36 @@ class OpsAgent:
 
         return "done"
 
-    async def run(self, query: str, session_id: str) -> str:
-        """Execute the agent with a user query."""
+    async def _check_budget(self) -> None:
+        if self._redis is None:
+            return
+        used = await self._redis.get(_budget_key())
+        used = int(used) if used else 0
+        if used >= DAILY_TOKEN_BUDGET:
+            logger.error("ai_ops_daily_token_budget_exceeded", used=used, budget=DAILY_TOKEN_BUDGET)
+            raise TokenBudgetExceededError(
+                f"AI Ops daily token budget of {DAILY_TOKEN_BUDGET} exceeded ({used} used) — try again tomorrow"
+            )
+
+    async def _record_usage(self, tokens: int) -> None:
+        if self._redis is None or tokens <= 0:
+            return
+        key = _budget_key()
+        await self._redis.incrby(key, tokens)
+        await self._redis.expire(key, 172800)  # 2 days — comfortably past the UTC day boundary
+
+    async def run(self, query: str, session_id: str, complexity: QueryComplexity = "medium") -> str:
+        """Execute the agent with a user query, gated by the daily token budget."""
+        await self._check_budget()
+
         initial_state = AgentState(
             messages=[HumanMessage(content=query)],
             context={},
             iteration=0,
             final_response=None,
+            model=select_model(complexity),
+            token_usage=0,
         )
         result = await self.graph.ainvoke(initial_state)
+        await self._record_usage(result.get("token_usage", 0))
         return result.get("final_response", result["messages"][-1].content)

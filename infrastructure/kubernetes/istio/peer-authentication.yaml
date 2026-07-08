@@ -1,0 +1,23 @@
+# Enforces STRICT mTLS across the entire payment-platform namespace
+# Without this file, Istio is installed but mTLS is PERMISSIVE (not enforced)
+apiVersion: security.istio.io/v1beta1
+kind: PeerAuthentication
+metadata:
+  name: default
+  namespace: payment-platform
+spec:
+  mtls:
+    mode: STRICT
+---
+# Egress to external gateways (Stripe, Adyen) does not need mTLS
+apiVersion: security.istio.io/v1beta1
+kind: PeerAuthentication
+metadata:
+  name: allow-external-egress
+  namespace: payment-platform
+spec:
+  selector:
+    matchLabels:
+      egress: "true"
+  mtls:
+    mode: PERMISSIVE  # Payment gateway adapters need to call external HTTPS APIs

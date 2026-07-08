@@ -1,0 +1,487 @@
+---
+# ConfigMap: Kafka Connect distributed mode configuration for Debezium
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: debezium-connect-config
+  namespace: payment-platform
+  labels:
+    app: debezium-connect
+    component: cdc
+    managed-by: principal-reliability-engineer
+data:
+  connect-distributed.properties: |
+    group.id=payment-platform-debezium
+    bootstrap.servers=${KAFKA_BOOTSTRAP_SERVERS}
+    config.storage.topic=debezium-configs
+    offset.storage.topic=debezium-offsets
+    status.storage.topic=debezium-statuses
+    config.storage.replication.factor=3
+    offset.storage.replication.factor=3
+    status.storage.replication.factor=3
+    key.converter=org.apache.kafka.connect.json.JsonConverter
+    value.converter=org.apache.kafka.connect.json.JsonConverter
+    key.converter.schemas.enable=true
+    value.converter.schemas.enable=true
+    # Internal converter for connect-level messages
+    internal.key.converter=org.apache.kafka.connect.json.JsonConverter
+    internal.value.converter=org.apache.kafka.connect.json.JsonConverter
+    internal.key.converter.schemas.enable=false
+    internal.value.converter.schemas.enable=false
+    # REST API configuration
+    rest.port=8083
+    rest.advertised.host.name=${HOSTNAME}
+    rest.advertised.port=8083
+    # Plugin path for connector JARs
+    plugin.path=/kafka/connect
+    # Offset flush settings
+    offset.flush.interval.ms=10000
+    offset.flush.timeout.ms=5000
+    # Task retry settings
+    task.shutdown.graceful.timeout.ms=10000
+    # Heartbeat for distributed mode
+    heartbeat.interval.ms=3000
+    session.timeout.ms=30000
+    rebalance.timeout.ms=60000
+
+---
+# Deployment: Debezium Kafka Connect workers
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: debezium-connect
+  namespace: payment-platform
+  labels:
+    app: debezium-connect
+    component: cdc
+    version: "2.7"
+  annotations:
+    deployment.kubernetes.io/revision: "1"
+    reliability.platform/owner: "platform-reliability"
+    reliability.platform/runbook: "https://wiki.internal/reliability/debezium-ha-runbook"
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: debezium-connect
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 1
+      maxUnavailable: 0  # Never take a pod down before the new one is ready
+  template:
+    metadata:
+      labels:
+        app: debezium-connect
+        component: cdc
+        version: "2.7"
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "8083"
+        prometheus.io/path: "/metrics"
+    spec:
+      terminationGracePeriodSeconds: 60
+      serviceAccountName: debezium-connect
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1001
+        fsGroup: 1001
+      affinity:
+        podAntiAffinity:
+          # Prefer spreading across nodes for HA — soft rule so scheduling still works
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              podAffinityTerm:
+                labelSelector:
+                  matchLabels:
+                    app: debezium-connect
+                topologyKey: kubernetes.io/hostname
+      containers:
+        - name: debezium-connect
+          image: debezium/connect:2.7
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: rest-api
+              containerPort: 8083
+              protocol: TCP
+          env:
+            - name: KAFKA_BOOTSTRAP_SERVERS
+              valueFrom:
+                secretKeyRef:
+                  name: payment-platform-secrets
+                  key: KAFKA_BOOTSTRAP_SERVERS
+            - name: CONNECT_BOOTSTRAP_SERVERS
+              valueFrom:
+                secretKeyRef:
+                  name: payment-platform-secrets
+                  key: KAFKA_BOOTSTRAP_SERVERS
+            - name: CONNECT_GROUP_ID
+              value: "payment-platform-debezium"
+            - name: CONNECT_CONFIG_STORAGE_TOPIC
+              value: "debezium-configs"
+            - name: CONNECT_OFFSET_STORAGE_TOPIC
+              value: "debezium-offsets"
+            - name: CONNECT_STATUS_STORAGE_TOPIC
+              value: "debezium-statuses"
+            - name: CONNECT_CONFIG_STORAGE_REPLICATION_FACTOR
+              value: "3"
+            - name: CONNECT_OFFSET_STORAGE_REPLICATION_FACTOR
+              value: "3"
+            - name: CONNECT_STATUS_STORAGE_REPLICATION_FACTOR
+              value: "3"
+            - name: CONNECT_KEY_CONVERTER
+              value: "org.apache.kafka.connect.json.JsonConverter"
+            - name: CONNECT_VALUE_CONVERTER
+              value: "org.apache.kafka.connect.json.JsonConverter"
+            - name: CONNECT_INTERNAL_KEY_CONVERTER
+              value: "org.apache.kafka.connect.json.JsonConverter"
+            - name: CONNECT_INTERNAL_VALUE_CONVERTER
+              value: "org.apache.kafka.connect.json.JsonConverter"
+            - name: CONNECT_REST_ADVERTISED_HOST_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: status.podIP
+            - name: CONNECT_PLUGIN_PATH
+              value: "/kafka/connect"
+            - name: CONNECT_LOG4J_ROOT_LOGLEVEL
+              value: "INFO"
+            - name: CONNECT_LOG4J_LOGGERS
+              value: "org.apache.kafka.connect.runtime.rest=WARN,org.reflections=ERROR"
+            - name: KAFKA_HEAP_OPTS
+              value: "-Xms512m -Xmx1536m"
+            - name: HOSTNAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+          volumeMounts:
+            - name: connect-config
+              mountPath: /kafka/config/connect-distributed.properties
+              subPath: connect-distributed.properties
+              readOnly: true
+            - name: tmp
+              mountPath: /tmp
+          readinessProbe:
+            httpGet:
+              path: /connectors
+              port: 8083
+            initialDelaySeconds: 30
+            periodSeconds: 10
+            timeoutSeconds: 5
+            failureThreshold: 3
+            successThreshold: 1
+          livenessProbe:
+            httpGet:
+              path: /connector-plugins
+              port: 8083
+            initialDelaySeconds: 60
+            periodSeconds: 30
+            timeoutSeconds: 10
+            failureThreshold: 3
+            successThreshold: 1
+          startupProbe:
+            httpGet:
+              path: /connector-plugins
+              port: 8083
+            initialDelaySeconds: 20
+            periodSeconds: 5
+            timeoutSeconds: 5
+            failureThreshold: 12  # 60 seconds total for startup
+          resources:
+            requests:
+              memory: "512Mi"
+              cpu: "250m"
+            limits:
+              memory: "2Gi"
+              cpu: "1000m"
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: false  # Debezium needs /tmp write access
+            capabilities:
+              drop:
+                - ALL
+      volumes:
+        - name: connect-config
+          configMap:
+            name: debezium-connect-config
+        - name: tmp
+          emptyDir: {}
+
+---
+# Service: ClusterIP for internal access to Debezium REST API
+apiVersion: v1
+kind: Service
+metadata:
+  name: debezium-connect
+  namespace: payment-platform
+  labels:
+    app: debezium-connect
+    component: cdc
+spec:
+  type: ClusterIP
+  selector:
+    app: debezium-connect
+  ports:
+    - name: rest-api
+      port: 8083
+      targetPort: 8083
+      protocol: TCP
+
+---
+# PodDisruptionBudget: Ensure at least 1 Debezium pod is always available
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: debezium-connect-pdb
+  namespace: payment-platform
+  labels:
+    app: debezium-connect
+    component: cdc
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels:
+      app: debezium-connect
+
+---
+# ServiceAccount for Debezium Connect pods
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: debezium-connect
+  namespace: payment-platform
+  labels:
+    app: debezium-connect
+    component: cdc
+
+---
+# Job: Register the PostgreSQL Debezium connector after deployment
+# Run this job after debezium-connect Deployment is rolled out
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: register-debezium-connector
+  namespace: payment-platform
+  labels:
+    app: debezium-connector-registration
+    component: cdc
+  annotations:
+    helm.sh/hook: post-install,post-upgrade
+    helm.sh/hook-weight: "5"
+    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+spec:
+  ttlSecondsAfterFinished: 300  # Clean up 5 minutes after completion
+  backoffLimit: 3
+  template:
+    metadata:
+      labels:
+        app: debezium-connector-registration
+        component: cdc
+    spec:
+      restartPolicy: OnFailure
+      serviceAccountName: debezium-connect
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+      initContainers:
+        # Wait until Debezium REST API is reachable before registering connector
+        - name: wait-for-debezium
+          image: curlimages/curl:latest
+          command:
+            - /bin/sh
+            - -c
+            - |
+              echo "Waiting for Debezium Connect REST API to be ready..."
+              MAX_ATTEMPTS=30
+              ATTEMPT=0
+              until curl -sf http://debezium-connect:8083/connector-plugins > /dev/null 2>&1; do
+                ATTEMPT=$((ATTEMPT + 1))
+                if [ "$ATTEMPT" -ge "$MAX_ATTEMPTS" ]; then
+                  echo "ERROR: Debezium not ready after $MAX_ATTEMPTS attempts. Giving up."
+                  exit 1
+                fi
+                echo "Attempt $ATTEMPT/$MAX_ATTEMPTS — Debezium not ready yet. Sleeping 10s..."
+                sleep 10
+              done
+              echo "Debezium Connect REST API is ready."
+          resources:
+            requests:
+              memory: "32Mi"
+              cpu: "10m"
+            limits:
+              memory: "64Mi"
+              cpu: "50m"
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+                - ALL
+      containers:
+        - name: register-connector
+          image: curlimages/curl:latest
+          env:
+            - name: DB_HOST
+              valueFrom:
+                secretKeyRef:
+                  name: payment-platform-secrets
+                  key: DB_HOST
+            - name: DB_PORT
+              valueFrom:
+                secretKeyRef:
+                  name: payment-platform-secrets
+                  key: DB_PORT
+            - name: DB_NAME
+              valueFrom:
+                secretKeyRef:
+                  name: payment-platform-secrets
+                  key: DB_NAME
+            - name: DB_USERNAME
+              valueFrom:
+                secretKeyRef:
+                  name: payment-platform-secrets
+                  key: DB_REPLICATION_USERNAME
+            - name: DB_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: payment-platform-secrets
+                  key: DB_REPLICATION_PASSWORD
+          command:
+            - /bin/sh
+            - -c
+            - |
+              set -e
+
+              DEBEZIUM_URL="http://debezium-connect:8083/connectors"
+              CONNECTOR_NAME="payment-platform-postgres-connector"
+
+              echo "Checking if connector '$CONNECTOR_NAME' already exists..."
+              HTTP_STATUS=$(curl -s -o /dev/null -w "%{http_code}" \
+                "$DEBEZIUM_URL/$CONNECTOR_NAME")
+
+              if [ "$HTTP_STATUS" = "200" ]; then
+                echo "Connector '$CONNECTOR_NAME' already exists. Updating configuration..."
+                ENDPOINT="$DEBEZIUM_URL/$CONNECTOR_NAME/config"
+                METHOD="PUT"
+                # PUT to /config endpoint uses just the config object (no name/config wrapper)
+                PAYLOAD='{
+                  "connector.class": "io.debezium.connector.postgresql.PostgresConnector",
+                  "database.hostname": "'"$DB_HOST"'",
+                  "database.port": "'"$DB_PORT"'",
+                  "database.user": "'"$DB_USERNAME"'",
+                  "database.password": "'"$DB_PASSWORD"'",
+                  "database.dbname": "'"$DB_NAME"'",
+                  "database.server.name": "payment_platform",
+                  "plugin.name": "pgoutput",
+                  "slot.name": "debezium_payment_slot",
+                  "publication.name": "debezium_publication",
+                  "table.include.list": "public.payments,public.settlement_batches,public.audit_log",
+                  "column.exclude.list": "public.payments.card_number,public.payments.cvv",
+                  "decimal.handling.mode": "string",
+                  "time.precision.mode": "connect",
+                  "snapshot.mode": "initial",
+                  "snapshot.locking.mode": "minimal",
+                  "tombstones.on.delete": "true",
+                  "heartbeat.interval.ms": "30000",
+                  "heartbeat.topics.prefix": "__debezium-heartbeat",
+                  "slot.drop.on.stop": "false",
+                  "max.batch.size": "1024",
+                  "max.queue.size": "8192",
+                  "poll.interval.ms": "500",
+                  "errors.tolerance": "none",
+                  "errors.log.enable": "true",
+                  "errors.log.include.messages": "true",
+                  "topic.prefix": "payment_platform",
+                  "transforms": "unwrap",
+                  "transforms.unwrap.type": "io.debezium.transforms.ExtractNewRecordState",
+                  "transforms.unwrap.drop.tombstones": "false",
+                  "transforms.unwrap.delete.handling.mode": "rewrite",
+                  "transforms.unwrap.add.fields": "op,ts_ms,source.ts_ms"
+                }'
+              else
+                echo "Connector '$CONNECTOR_NAME' does not exist. Creating..."
+                ENDPOINT="$DEBEZIUM_URL"
+                METHOD="POST"
+                PAYLOAD='{
+                  "name": "'"$CONNECTOR_NAME"'",
+                  "config": {
+                    "connector.class": "io.debezium.connector.postgresql.PostgresConnector",
+                    "database.hostname": "'"$DB_HOST"'",
+                    "database.port": "'"$DB_PORT"'",
+                    "database.user": "'"$DB_USERNAME"'",
+                    "database.password": "'"$DB_PASSWORD"'",
+                    "database.dbname": "'"$DB_NAME"'",
+                    "database.server.name": "payment_platform",
+                    "plugin.name": "pgoutput",
+                    "slot.name": "debezium_payment_slot",
+                    "publication.name": "debezium_publication",
+                    "table.include.list": "public.payments,public.settlement_batches,public.audit_log",
+                    "column.exclude.list": "public.payments.card_number,public.payments.cvv",
+                    "decimal.handling.mode": "string",
+                    "time.precision.mode": "connect",
+                    "snapshot.mode": "initial",
+                    "snapshot.locking.mode": "minimal",
+                    "tombstones.on.delete": "true",
+                    "heartbeat.interval.ms": "30000",
+                    "heartbeat.topics.prefix": "__debezium-heartbeat",
+                    "slot.drop.on.stop": "false",
+                    "max.batch.size": "1024",
+                    "max.queue.size": "8192",
+                    "poll.interval.ms": "500",
+                    "errors.tolerance": "none",
+                    "errors.log.enable": "true",
+                    "errors.log.include.messages": "true",
+                    "topic.prefix": "payment_platform",
+                    "transforms": "unwrap",
+                    "transforms.unwrap.type": "io.debezium.transforms.ExtractNewRecordState",
+                    "transforms.unwrap.drop.tombstones": "false",
+                    "transforms.unwrap.delete.handling.mode": "rewrite",
+                    "transforms.unwrap.add.fields": "op,ts_ms,source.ts_ms"
+                  }
+                }'
+              fi
+
+              echo "Sending $METHOD request to $ENDPOINT..."
+              RESPONSE=$(curl -s -w "\nHTTP_STATUS:%{http_code}" \
+                -X "$METHOD" \
+                -H "Content-Type: application/json" \
+                -d "$PAYLOAD" \
+                "$ENDPOINT")
+
+              HTTP_STATUS=$(echo "$RESPONSE" | grep "HTTP_STATUS" | cut -d: -f2)
+              BODY=$(echo "$RESPONSE" | grep -v "HTTP_STATUS")
+
+              echo "Response status: $HTTP_STATUS"
+              echo "Response body: $BODY"
+
+              if [ "$HTTP_STATUS" = "201" ] || [ "$HTTP_STATUS" = "200" ]; then
+                echo "SUCCESS: Connector registered/updated successfully."
+              else
+                echo "ERROR: Failed to register connector. HTTP status: $HTTP_STATUS"
+                exit 1
+              fi
+
+              # Verify connector is in RUNNING state
+              echo "Verifying connector status..."
+              sleep 5
+              STATUS_RESPONSE=$(curl -s "$DEBEZIUM_URL/$CONNECTOR_NAME/status")
+              CONNECTOR_STATE=$(echo "$STATUS_RESPONSE" | grep -o '"state":"[^"]*"' | head -1 | cut -d: -f2 | tr -d '"')
+              echo "Connector state: $CONNECTOR_STATE"
+
+              if [ "$CONNECTOR_STATE" = "RUNNING" ]; then
+                echo "Connector is RUNNING. Registration complete."
+              else
+                echo "WARNING: Connector state is '$CONNECTOR_STATE', expected RUNNING."
+                echo "Full status: $STATUS_RESPONSE"
+                # Don't fail — it may still be initializing (UNASSIGNED → RUNNING)
+              fi
+          resources:
+            requests:
+              memory: "32Mi"
+              cpu: "10m"
+            limits:
+              memory: "64Mi"
+              cpu: "50m"
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+                - ALL

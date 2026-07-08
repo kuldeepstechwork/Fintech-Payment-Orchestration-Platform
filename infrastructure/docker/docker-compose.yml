@@ -135,9 +135,17 @@ services:
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
       QDRANT_URL: http://qdrant:6333
       KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+      REDIS_URL: redis://redis:6379/0
+      # Real knowledge base source for RAG ingestion (Finding 7.2) — mounted
+      # read-only since the image build context doesn't include repo-root docs/.
+      KNOWLEDGE_BASE_DIR: /knowledge-base
+    volumes:
+      - ../../docs:/knowledge-base:ro
     depends_on:
       qdrant:
         condition: service_started
+      redis:
+        condition: service_healthy
     networks: [payment-platform]
 
   # ============================================================

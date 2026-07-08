@@ -12,6 +12,15 @@ class Settings(BaseSettings):
     DB_POOL_SIZE: int = 20
     DB_MAX_OVERFLOW: int = 30
 
+    # Per-merchant-tier connection pool bulkhead (Finding 1.4 — one merchant's
+    # traffic spike must not starve other tiers of DB connections).
+    DB_POOL_SIZE_ENTERPRISE: int = 50
+    DB_MAX_OVERFLOW_ENTERPRISE: int = 20
+    DB_POOL_SIZE_PRO: int = 20
+    DB_MAX_OVERFLOW_PRO: int = 10
+    DB_POOL_SIZE_BASIC: int = 10
+    DB_MAX_OVERFLOW_BASIC: int = 5
+
     # Redis
     REDIS_URL: str = "redis://localhost:6379/0"
     REDIS_POOL_SIZE: int = 50
@@ -37,6 +46,14 @@ class Settings(BaseSettings):
     CB_FAILURE_THRESHOLD: int = 5
     CB_TIMEOUT_SECONDS: int = 60
     CB_HALF_OPEN_REQUESTS: int = 3
+
+    # Fraud service — empty means "not configured", saga fails open (see FraudServiceClient)
+    FRAUD_SERVICE_URL: str = ""
+
+    # Schema registry (Finding 7.3) — registry name matches
+    # infrastructure/terraform/schema-registry.tf's aws_glue_registry.payment_events
+    SCHEMA_REGISTRY_NAME: str = ""
+    SCHEMA_REGISTRY_REGION: str = "us-east-1"
 
     ALLOWED_ORIGINS: List[str] = ["*"]
 

@@ -13,8 +13,8 @@ import structlog
 from app.config import Settings
 from app.database import init_db, get_db
 from app.redis_client import init_redis, get_redis
+from app.middleware.tenant import TenantMiddleware
 from app.routes import payments, refunds, captures
-from app.saga.payment_saga import PaymentSagaOrchestrator
 
 logger = structlog.get_logger(__name__)
 settings = Settings()
@@ -39,6 +39,7 @@ app = FastAPI(
 )
 
 app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"])
+app.add_middleware(TenantMiddleware)
 
 FastAPIInstrumentor.instrument_app(app)
 Instrumentator().instrument(app).expose(app, endpoint="/metrics")

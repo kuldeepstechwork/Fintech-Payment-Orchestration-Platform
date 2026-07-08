@@ -1,0 +1,65 @@
+# On-demand NodePool for payment-critical workloads
+# payment-service and api-gateway MUST run on on-demand (no spot interruption risk)
+
+apiVersion: karpenter.sh/v1beta1
+kind: NodePool
+metadata:
+  name: payment-critical
+spec:
+  template:
+    metadata:
+      labels:
+        node-pool: payment-critical
+        workload-type: payment
+    spec:
+      nodeClassRef:
+        apiVersion: karpenter.k8s.aws/v1beta1
+        kind: EC2NodeClass
+        name: payment-platform
+
+      requirements:
+        # NO spot for payment-critical — spot interruption would cause payment failures
+        - key: karpenter.sh/capacity-type
+          operator: In
+          values: ["on-demand"]
+
+        # Instance types: m5/m6i family — consistent performance
+        - key: node.kubernetes.io/instance-type
+          operator: In
+          values:
+            - m5.large
+            - m5.xlarge
+            - m5.2xlarge
+            - m6i.large
+            - m6i.xlarge
+            - m6i.2xlarge
+
+        # Spread across all 3 AZs for HA
+        - key: topology.kubernetes.io/zone
+          operator: In
+          values: ["us-east-1a", "us-east-1b", "us-east-1c"]
+
+        - key: kubernetes.io/arch
+          operator: In
+          values: ["amd64"]
+
+      # Kubelet configuration for payment nodes
+      kubelet:
+        maxPods: 110
+        systemReserved:
+          cpu: 250m
+          memory: 1Gi
+        evictionHard:
+          memory.available: 5%
+          nodefs.available: 10%
+
+  # Disruption budget — conservative for payment-critical
+  disruption:
+    consolidationPolicy: WhenUnderutilized
+    consolidateAfter: 5m  # Wait 5 minutes before consolidating (conservative)
+    expireAfter: 720h     # 30 days — controlled node replacement
+
+  # Capacity limits for this pool
+  limits:
+    cpu: 200
+    memory: 400Gi

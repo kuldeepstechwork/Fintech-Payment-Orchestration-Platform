@@ -1,0 +1,51 @@
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: gateway-metrics-collector
+  namespace: payment-platform
+spec:
+  schedule: "*/1 * * * *"  # Every minute
+  concurrencyPolicy: Forbid  # Don't run if previous job still running
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      activeDeadlineSeconds: 50  # Must complete within 50s (before next run)
+      backoffLimit: 2
+      template:
+        spec:
+          restartPolicy: OnFailure
+          serviceAccountName: payment-service
+          containers:
+            - name: metrics-collector
+              image: payment-platform/payment-service:latest
+              command:
+                - python
+                - -m
+                - app.tasks.gateway_metrics_collector
+              env:
+                - name: PROMETHEUS_URL
+                  value: "http://prometheus-operated.monitoring.svc.cluster.local:9090"
+                - name: REDIS_URL
+                  valueFrom:
+                    secretKeyRef:
+                      name: payment-platform-secrets
+                      key: redis-url
+                - name: GATEWAYS
+                  value: "stripe,adyen,braintree"
+                - name: CURRENCIES
+                  value: "USD,EUR,GBP,SGD,AUD,CAD"
+                - name: METRICS_TTL_SECONDS
+                  value: "120"
+              resources:
+                requests:
+                  memory: "64Mi"
+                  cpu: "50m"
+                limits:
+                  memory: "256Mi"
+                  cpu: "200m"
+              securityContext:
+                runAsNonRoot: true
+                runAsUser: 1000
+                readOnlyRootFilesystem: true
+                allowPrivilegeEscalation: false

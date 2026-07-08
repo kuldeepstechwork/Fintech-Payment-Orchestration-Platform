@@ -11,10 +11,15 @@ from sqlalchemy.ext.asyncio import AsyncSession
 import structlog
 from opentelemetry import trace
 
+from uuid import uuid4
+
 from app.database import get_db
 from app.redis_client import get_redis
-from app.saga.payment_saga import PaymentSagaOrchestrator
-from app.models.payment import Payment, OutboxEvent, PaymentAggregate, PaymentStatus
+from app.gateway.router import GatewayRouter
+from app.services.fraud_service import FraudServiceClient
+from app.saga.payment_saga import PaymentSagaOrchestrator, PaymentDeclinedError, FraudRejectedError, GatewayTimeoutError, PaymentTimeoutError
+from app.models.payment import Payment
+from app.config import Settings
 
 logger = structlog.get_logger(__name__)
 tracer = trace.get_tracer(__name__)
@@ -52,10 +57,14 @@ class PaymentResponse(BaseModel):
     gateway: Optional[str]
     gateway_payment_id: Optional[str]
     created_at: datetime
-    metadata: Dict[str, Any]
+    # Reads from Payment.payment_metadata (the ORM attribute can't be named
+    # `metadata` — reserved by SQLAlchemy's DeclarativeBase) but keeps the
+    # external API field named `metadata`.
+    metadata: Dict[str, Any] = Field(validation_alias="payment_metadata")
 
     class Config:
         from_attributes = True
+        populate_by_name = True
 
 
 class ListPaymentsResponse(BaseModel):
@@ -90,6 +99,9 @@ async def create_payment(
     idempotency_key: Optional[str] = Header(None, alias="Idempotency-Key"),
     x_request_id: Optional[str] = Header(None, alias="X-Request-Id"),
 ):
+    if not idempotency_key:
+        raise HTTPException(status_code=400, detail="Idempotency-Key header is required")
+
     with tracer.start_as_current_span("payment.create") as span:
         tenant = getattr(request.state, "tenant", None)
         merchant_id = str(getattr(tenant, "merchant_id", "00000000-0000-0000-0000-000000000000"))
@@ -108,29 +120,42 @@ async def create_payment(
         )
 
         # Check idempotency (Redis fast path)
-        if idempotency_key:
-            idem_cache_key = f"idem:{tenant_id}:{merchant_id}:{idempotency_key}"
-            cached_payment_id = await redis.get(idem_cache_key)
-            if cached_payment_id:
-                existing = await db.get(Payment, cached_payment_id)
-                if existing:
-                    logger.info("payment_idempotency_hit", idempotency_key=idempotency_key)
-                    return PaymentResponse.model_validate(existing)
+        idem_cache_key = f"idem:{tenant_id}:{merchant_id}:{idempotency_key}"
+        cached_payment_id = await redis.get(idem_cache_key)
+        if cached_payment_id:
+            existing = await db.get(Payment, cached_payment_id)
+            if existing:
+                logger.info("payment_idempotency_hit", idempotency_key=idempotency_key)
+                return PaymentResponse.model_validate(existing)
 
         # Orchestrate payment via Saga
-        saga = PaymentSagaOrchestrator(db=db, redis=redis)
+        settings = Settings()
+        saga = PaymentSagaOrchestrator(
+            gateway_router=GatewayRouter(redis=redis),
+            fraud_client=FraudServiceClient(base_url=settings.FRAUD_SERVICE_URL),
+            session=db,
+            redis=redis,
+        )
         try:
             payment = await saga.execute(
-                tenant_id=tenant_id,
-                merchant_id=merchant_id,
-                amount=request_body.amount,
-                currency=request_body.currency,
-                card_token=request_body.card_token,
-                capture_method=request_body.capture_method,
-                idempotency_key=idempotency_key,
-                metadata=request_body.metadata,
-                description=request_body.description,
+                payment_id=uuid4(),
+                payment_data={
+                    "tenant_id": tenant_id,
+                    "merchant_id": merchant_id,
+                    "amount": request_body.amount,
+                    "currency": request_body.currency,
+                    "card_token": request_body.card_token,
+                    "payment_method": request_body.payment_method,
+                    "capture_method": request_body.capture_method,
+                    "idempotency_key": idempotency_key,
+                    "metadata": request_body.metadata,
+                    "description": request_body.description,
+                },
             )
+        except (FraudRejectedError, PaymentDeclinedError) as e:
+            raise HTTPException(status_code=402, detail=str(e))
+        except (GatewayTimeoutError, PaymentTimeoutError) as e:
+            raise HTTPException(status_code=504, detail=str(e))
         except ValueError as e:
             raise HTTPException(status_code=422, detail=str(e))
         except Exception as e:
@@ -138,8 +163,7 @@ async def create_payment(
             raise HTTPException(status_code=500, detail="Payment processing failed")
 
         # Cache idempotency key
-        if idempotency_key:
-            await redis.set(idem_cache_key, str(payment.id), ex=86400)
+        await redis.set(idem_cache_key, str(payment.id), ex=86400)
 
         return PaymentResponse.model_validate(payment)
 

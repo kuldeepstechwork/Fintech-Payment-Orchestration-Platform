@@ -1,0 +1,86 @@
+{
+  "_purpose": "Machine-readable project index so Claude Code doesn't need to re-scan the repo each task. Prose version of the same context lives in CLAUDE.md. Update this file when services, ports, or key architectural files change materially.",
+  "name": "Fintech Payment Orchestration Platform",
+  "language": "Python 3.12",
+  "framework": "FastAPI 0.111",
+  "type": "portfolio project — event-driven microservices payment orchestration platform",
+  "primary_context_doc": "docs/architecture/ARCHITECTURE_REVIEW.md",
+  "primary_context_doc_note": "CTO-level gap analysis, score 6.2/10, 20+ prioritized production-blocking findings with a 5-phase fix roadmap. Treat this as the current work backlog — check it before assuming a feature is complete.",
+  "services": [
+    { "name": "api-gateway", "port": 8000, "path": "services/api-gateway", "responsibility": "Auth (JWT/API key), rate limiting, routing to downstream services", "key_files": ["app/auth/jwt_validator.py", "app/auth/token_revocation.py"] },
+    { "name": "payment-service", "port": 8001, "path": "services/payment-service", "responsibility": "Core payment orchestration: Saga, Outbox, CQRS, gateway routing, circuit breaker", "key_files": ["app/saga/payment_saga.py", "app/gateway/router.py", "app/gateway/circuit_breaker.py", "app/gateway/adapters.py", "app/models/payment.py", "app/security/card_fingerprint.py", "app/tasks/gateway_metrics_collector.py"] },
+    { "name": "merchant-service", "port": 8002, "path": "services/merchant-service", "responsibility": "Multi-tenant merchant management, API key issuance" },
+    { "name": "settlement-service", "port": 8003, "path": "services/settlement-service", "responsibility": "Fund disbursement via Kafka consumer, batch processing", "key_files": ["app/consumers/kafka_consumer.py"] },
+    { "name": "reconciliation-service", "port": 8004, "path": "services/reconciliation-service", "responsibility": "Ledger discrepancy detection" },
+    { "name": "notification-service", "port": 8005, "path": "services/notification-service", "responsibility": "Webhook/email/SMS delivery with retry + DLQ" },
+    { "name": "audit-service", "port": 8006, "path": "services/audit-service", "responsibility": "Append-only immutable audit trail, 7-year retention" },
+    { "name": "ai-ops-service", "port": 8007, "path": "services/ai-ops-service", "responsibility": "LangGraph agent + RAG over runbooks + GPT-4o for incident root-cause analysis" }
+  ],
+  "shared_library": {
+    "path": "services/shared",
+    "modules": {
+      "events": "Kafka event schemas (payment_events.py)",
+      "kafka": "base_consumer.py, schema_registry_client.py, trace_propagation.py",
+      "middleware": "tenant.py (ContextVar-based tenant/merchant context), idempotency.py, rate_limiter.py, api_versioning.py",
+      "cache": "redis_with_fallback.py",
+      "feature_flags": "client.py",
+      "models": "base.py"
+    }
+  },
+  "design_patterns": {
+    "Saga (Orchestrator)": "services/payment-service/app/saga/payment_saga.py",
+    "Transactional Outbox": "services/payment-service/app/models/",
+    "CQRS": "services/payment-service/app/routes/",
+    "Circuit Breaker (Redis-backed, distributed)": "services/payment-service/app/gateway/circuit_breaker.py",
+    "Idempotency (Redis SETNX + DB unique constraint)": "services/api-gateway/app/middleware/, services/shared/middleware/idempotency.py",
+    "Multi-tenancy (JWT context + Postgres RLS)": "services/shared/middleware/tenant.py",
+    "Dead Letter Queue": "services/notification-service/"
+  },
+  "payment_flow": [
+    "client -> api-gateway (JWT validation, tenant/merchant extraction)",
+    "api-gateway -> payment-service",
+    "payment-service: idempotency check (Redis SETNX + DB unique constraint)",
+    "payment-service: fraud check",
+    "payment-service: gateway selection (app/gateway/router.py, scored by cached acceptance-rate + cost)",
+    "payment-service: call gateway adapter behind distributed circuit breaker",
+    "payment-service: write payment + OutboxEvent in one DB transaction",
+    "Debezium CDC ships outbox rows to Kafka",
+    "settlement-service / notification-service / audit-service / ai-ops-service consume independently"
+  ],
+  "data_layer": {
+    "postgresql_aurora": "source of truth, Outbox pattern, RLS for tenant isolation",
+    "redis_elasticache": "idempotency locks, circuit breaker state, rate limiting — currently a documented SPOF (see ARCHITECTURE_REVIEW.md findings 4.2/5.2)",
+    "kafka_msk": "event backbone; Debezium CDC source is Postgres logical replication (wal_level=logical)"
+  },
+  "infrastructure": {
+    "terraform": "infrastructure/terraform — AWS IaC (Aurora, MSK, ElastiCache, EKS, WAF, Karpenter, AWS Config)",
+    "kubernetes": "infrastructure/kubernetes — raw manifests (deployments, cronjobs, istio, karpenter)",
+    "helm": "infrastructure/helm — production Helm chart",
+    "docker_compose": "infrastructure/docker/docker-compose.yml — local dev stack",
+    "observability": "observability/prometheus (alert rules), observability/grafana, observability/jaeger"
+  },
+  "testing": {
+    "location": "tests/ at repo root (NOT per-service, despite ci.yml implying otherwise)",
+    "pattern": "test files sys.path.insert the relevant services/<name> dir, then import as `from app.x import y`",
+    "types": ["tests/unit", "tests/integration", "tests/contract", "tests/load", "tests/chaos"],
+    "run_all_unit": "python -m pytest tests/unit/ -v",
+    "run_single": "python -m pytest tests/unit/test_gateway_router.py::TestGatewayRouter::test_selects_highest_scored_gateway -v",
+    "run_integration": "python -m pytest tests/integration/ -v --tb=long  # needs real Postgres/Redis/Kafka, see ci.yml for env vars",
+    "no_root_pytest_config": true
+  },
+  "lint": {
+    "tool": "ruff (no committed config, defaults apply)",
+    "commands": ["ruff check services/", "ruff format --check services/", "mypy services/<service>/app --ignore-missing-imports --strict"]
+  },
+  "ci_cd": {
+    "workflows": [".github/workflows/ci.yml", ".github/workflows/cd.yml"],
+    "ci_steps": ["lint-and-type-check", "security-scan (Trivy, Gitleaks, Bandit, OWASP dep check)", "unit-tests (per-service matrix)", "integration-tests", "contract-tests (Pact)", "build-and-push (Docker -> ECR, matrix per service)"]
+  },
+  "gaps_missing_files": {
+    "note": "Confirmed absent as of last scan — don't assume these exist.",
+    "items": [".env.example", "root Makefile", "root pytest.ini/pyproject.toml", "alembic.ini for payment-service migrations", "per-service tests/ directories referenced by ci.yml"]
+  },
+  "known_quirks": [
+    "Every services/<name>/ dir contains an empty literal directory named '{app' (e.g. services/payment-service/{app/models}) — leftover unexpanded shell brace pattern, 0 bytes, not real code, ignore it."
+  ]
+}

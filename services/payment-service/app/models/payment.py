@@ -29,6 +29,7 @@ VALID_TRANSITIONS = {
     PaymentStatus.AUTHORIZED: {PaymentStatus.CAPTURED, PaymentStatus.VOIDED, PaymentStatus.FAILED},
     PaymentStatus.CAPTURED: {PaymentStatus.SETTLED, PaymentStatus.REFUNDED, PaymentStatus.PARTIALLY_REFUNDED},
     PaymentStatus.SETTLED: {PaymentStatus.REFUNDED, PaymentStatus.PARTIALLY_REFUNDED},
+    PaymentStatus.PARTIALLY_REFUNDED: {PaymentStatus.REFUNDED},
     PaymentStatus.REFUNDED: set(),
     PaymentStatus.VOIDED: set(),
     PaymentStatus.FAILED: set(),
@@ -57,7 +58,10 @@ class Payment(Base):
     gateway_payment_id = Column(String(255), nullable=True)
     gateway_response = Column(JSON, nullable=True)
     description = Column(String(1000), nullable=True)
-    metadata = Column(JSON, default=dict)
+    # NOTE: named payment_metadata, not metadata — `metadata` is a reserved
+    # attribute name on SQLAlchemy's DeclarativeBase (holds the MetaData
+    # instance); a column literally named `metadata` fails to map at all.
+    payment_metadata = Column(JSON, default=dict)
     created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
     authorized_at = Column(DateTime, nullable=True)
@@ -146,3 +150,24 @@ class PaymentAggregate:
         events = self._events.copy()
         self._events.clear()
         return events
+
+    def record_initiated(self) -> None:
+        """
+        Emit the PAYMENT_INITIATING event. INITIATING is the payment's starting
+        state (set directly on creation, not reached via transition_to), so this
+        bypasses the state-machine check rather than treating it as a transition.
+        """
+        self._events.append({
+            "event_type": "PAYMENT_INITIATING",
+            "aggregate_id": str(self._payment.id),
+            "payload": {
+                "payment_id": str(self._payment.id),
+                "merchant_id": str(self._payment.merchant_id),
+                "tenant_id": self._payment.tenant_id,
+                "status": PaymentStatus.INITIATING.value,
+                "amount": self._payment.amount,
+                "currency": self._payment.currency,
+                "gateway": self._payment.gateway,
+                "context": {},
+            }
+        })

@@ -1,0 +1,177 @@
+# Istio AuthorizationPolicies for the payment-platform namespace
+# Each policy enforces least-privilege service-to-service communication
+# using Kubernetes Service Accounts as the identity principal.
+#
+# Trust model: Istio mTLS certificates are bound to Service Accounts via SPIFFE.
+# Principal format: cluster.local/ns/payment-platform/sa/<service-account-name>
+
+---
+# API Gateway: only accepts traffic from the ingress-nginx service account
+apiVersion: security.istio.io/v1beta1
+kind: AuthorizationPolicy
+metadata:
+  name: api-gateway-ingress-only
+  namespace: payment-platform
+spec:
+  selector:
+    matchLabels:
+      app: api-gateway
+  action: ALLOW
+  rules:
+    - from:
+        - source:
+            principals:
+              - "cluster.local/ns/ingress-nginx/sa/ingress-nginx"
+      to:
+        - operation:
+            methods: ["GET", "POST", "PUT", "PATCH", "DELETE"]
+            ports: ["8080"]
+
+---
+# Payment Service: accepts from api-gateway (client requests) and itself (saga orchestration)
+apiVersion: security.istio.io/v1beta1
+kind: AuthorizationPolicy
+metadata:
+  name: payment-service-allow
+  namespace: payment-platform
+spec:
+  selector:
+    matchLabels:
+      app: payment-service
+  action: ALLOW
+  rules:
+    - from:
+        - source:
+            principals:
+              - "cluster.local/ns/payment-platform/sa/api-gateway"
+              - "cluster.local/ns/payment-platform/sa/payment-service"
+      to:
+        - operation:
+            methods: ["GET", "POST", "PUT", "PATCH"]
+            ports: ["8081"]
+
+---
+# Settlement Service: accepts from payment-service and reconciliation-service
+apiVersion: security.istio.io/v1beta1
+kind: AuthorizationPolicy
+metadata:
+  name: settlement-service-allow
+  namespace: payment-platform
+spec:
+  selector:
+    matchLabels:
+      app: settlement-service
+  action: ALLOW
+  rules:
+    - from:
+        - source:
+            principals:
+              - "cluster.local/ns/payment-platform/sa/payment-service"
+              - "cluster.local/ns/payment-platform/sa/reconciliation-service"
+      to:
+        - operation:
+            methods: ["GET", "POST", "PUT"]
+            ports: ["8082"]
+
+---
+# Notification Service: accepts only from payment-service
+apiVersion: security.istio.io/v1beta1
+kind: AuthorizationPolicy
+metadata:
+  name: notification-service-allow
+  namespace: payment-platform
+spec:
+  selector:
+    matchLabels:
+      app: notification-service
+  action: ALLOW
+  rules:
+    - from:
+        - source:
+            principals:
+              - "cluster.local/ns/payment-platform/sa/payment-service"
+      to:
+        - operation:
+            methods: ["POST"]
+            ports: ["8083"]
+            paths: ["/api/v1/notifications/*"]
+
+---
+# Audit Service: accepts from all internal payment-platform services
+# This is intentionally broad — every service must be able to emit audit events
+apiVersion: security.istio.io/v1beta1
+kind: AuthorizationPolicy
+metadata:
+  name: audit-service-allow-internal
+  namespace: payment-platform
+spec:
+  selector:
+    matchLabels:
+      app: audit-service
+  action: ALLOW
+  rules:
+    - from:
+        - source:
+            namespaces:
+              - "payment-platform"
+      to:
+        - operation:
+            methods: ["POST"]
+            ports: ["8084"]
+            paths: ["/api/v1/audit/events"]
+
+---
+# Merchant Service: accepts only from api-gateway
+apiVersion: security.istio.io/v1beta1
+kind: AuthorizationPolicy
+metadata:
+  name: merchant-service-allow
+  namespace: payment-platform
+spec:
+  selector:
+    matchLabels:
+      app: merchant-service
+  action: ALLOW
+  rules:
+    - from:
+        - source:
+            principals:
+              - "cluster.local/ns/payment-platform/sa/api-gateway"
+      to:
+        - operation:
+            methods: ["GET", "POST", "PUT", "PATCH", "DELETE"]
+            ports: ["8085"]
+
+---
+# Reconciliation Service: accepts only from settlement-service
+apiVersion: security.istio.io/v1beta1
+kind: AuthorizationPolicy
+metadata:
+  name: reconciliation-service-allow
+  namespace: payment-platform
+spec:
+  selector:
+    matchLabels:
+      app: reconciliation-service
+  action: ALLOW
+  rules:
+    - from:
+        - source:
+            principals:
+              - "cluster.local/ns/payment-platform/sa/settlement-service"
+      to:
+        - operation:
+            methods: ["GET", "POST"]
+            ports: ["8086"]
+
+---
+# Default deny-all policy for the namespace
+# Explicit ALLOW policies above override this for permitted traffic
+apiVersion: security.istio.io/v1beta1
+kind: AuthorizationPolicy
+metadata:
+  name: deny-all-default
+  namespace: payment-platform
+spec:
+  {}
+  # Empty spec = deny all traffic not explicitly permitted by other policies

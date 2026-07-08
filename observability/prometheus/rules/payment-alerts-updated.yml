@@ -1,0 +1,253 @@
+# Payment Service Alerts — Updated
+# Extends the base 8 payment infrastructure alerts with:
+#   - Debezium CDC connector health
+#   - Schema Registry reachability
+#   - Redis circuit breaker state
+#   - Aurora read replica replication lag
+#   - Karpenter node provisioning failures
+#
+# Original 8 alerts (kept as-is, documented here for reference):
+#   1. PaymentServiceDown
+#   2. PaymentHighErrorRate
+#   3. PaymentHighLatency
+#   4. PaymentGatewayDown
+#   5. PaymentFraudServiceDown
+#   6. PaymentKafkaProducerError
+#   7. PaymentDatabaseConnectionPoolExhausted
+#   8. PaymentCacheHitRateLow
+
+groups:
+  - name: payment_infrastructure_base
+    rules:
+
+      # ── 1. Service availability ──────────────────────────────────────────────
+      - alert: PaymentServiceDown
+        expr: up{service="payment-service"} == 0
+        for: 1m
+        labels:
+          severity: critical
+          team: payments
+        annotations:
+          summary: "Payment service is down"
+          description: "payment-service has been unreachable for more than 1 minute."
+          runbook: "https://runbooks.internal/payments/service-down"
+
+      # ── 2. High error rate ───────────────────────────────────────────────────
+      - alert: PaymentHighErrorRate
+        expr: |
+          sum(rate(http_requests_total{service="payment-service",status=~"5.."}[5m]))
+          / sum(rate(http_requests_total{service="payment-service"}[5m])) > 0.01
+        for: 5m
+        labels:
+          severity: critical
+          team: payments
+        annotations:
+          summary: "Payment service error rate exceeded 1%"
+          description: "Error rate is {{ $value | humanizePercentage }} over last 5m."
+          runbook: "https://runbooks.internal/payments/high-error-rate"
+
+      # ── 3. High latency ──────────────────────────────────────────────────────
+      - alert: PaymentHighLatency
+        expr: |
+          histogram_quantile(0.99,
+            sum(rate(http_request_duration_seconds_bucket{service="payment-service"}[5m])) by (le)
+          ) > 0.500
+        for: 5m
+        labels:
+          severity: warning
+          team: payments
+        annotations:
+          summary: "Payment service P99 latency exceeded 500ms"
+          description: "P99 latency is {{ $value | humanizeDuration }} over last 5m."
+          runbook: "https://runbooks.internal/payments/high-latency"
+
+      # ── 4. Gateway down ──────────────────────────────────────────────────────
+      - alert: PaymentGatewayDown
+        expr: payment_gateway_health{} == 0
+        for: 2m
+        labels:
+          severity: critical
+          team: payments
+        annotations:
+          summary: "Payment gateway {{ $labels.gateway }} is unreachable"
+          description: "Gateway {{ $labels.gateway }} health check failing for 2+ minutes."
+          runbook: "https://runbooks.internal/payments/gateway-down"
+
+      # ── 5. Fraud service down ─────────────────────────────────────────────────
+      - alert: PaymentFraudServiceDown
+        expr: up{service="fraud-service"} == 0
+        for: 1m
+        labels:
+          severity: critical
+          team: fraud
+        annotations:
+          summary: "Fraud detection service is down"
+          description: "fraud-service unreachable. Payments may bypass fraud checks."
+          runbook: "https://runbooks.internal/fraud/service-down"
+
+      # ── 6. Kafka producer errors ──────────────────────────────────────────────
+      - alert: PaymentKafkaProducerError
+        expr: |
+          sum(rate(kafka_producer_error_total{service="payment-service"}[5m])) > 1
+        for: 5m
+        labels:
+          severity: critical
+          team: platform
+        annotations:
+          summary: "Kafka producer errors in payment-service"
+          description: "Kafka producer is failing at {{ $value }} errors/s. Events may be lost."
+          runbook: "https://runbooks.internal/kafka/producer-error"
+
+      # ── 7. DB connection pool exhausted ──────────────────────────────────────
+      - alert: PaymentDatabaseConnectionPoolExhausted
+        expr: |
+          db_connection_pool_available{service="payment-service"} == 0
+        for: 2m
+        labels:
+          severity: critical
+          team: platform
+        annotations:
+          summary: "Database connection pool exhausted for payment-service"
+          description: "No available DB connections. New requests will fail immediately."
+          runbook: "https://runbooks.internal/database/connection-pool-exhausted"
+
+      # ── 8. Cache hit rate low ─────────────────────────────────────────────────
+      - alert: PaymentCacheHitRateLow
+        expr: |
+          (
+            sum(rate(redis_cache_hits_total{service="payment-service"}[5m]))
+            / sum(rate(redis_cache_requests_total{service="payment-service"}[5m]))
+          ) < 0.80
+        for: 10m
+        labels:
+          severity: warning
+          team: platform
+        annotations:
+          summary: "Redis cache hit rate below 80% for payment-service"
+          description: "Cache hit rate is {{ $value | humanizePercentage }}. Increased DB load expected."
+          runbook: "https://runbooks.internal/redis/low-cache-hit-rate"
+
+  - name: payment_infrastructure_extended
+    rules:
+
+      # ── 9. Debezium connector down ────────────────────────────────────────────
+      # Debezium powers the outbox → Kafka CDC pipeline. If a connector goes down,
+      # outbox events stop flowing to Kafka and all downstream consumers stall.
+
+      - alert: DebeziumConnectorDown
+        expr: |
+          debezium_connector_status != 1
+        for: 2m
+        labels:
+          severity: critical
+          team: platform
+          category: cdc
+        annotations:
+          summary: "Debezium connector {{ $labels.connector }} is not running"
+          description: |
+            Debezium connector {{ $labels.connector }} has status {{ $value }}
+            (expected: 1=RUNNING). The outbox-to-Kafka CDC pipeline is broken.
+            All downstream Kafka consumers are stalling. Immediate restart required.
+          runbook: "https://runbooks.internal/debezium/connector-down"
+          dashboard: "https://grafana.internal/d/cdc-dashboard"
+
+      # ── 10. Schema Registry unreachable ──────────────────────────────────────
+      # If AWS Glue Schema Registry is unreachable, producers cannot validate
+      # event schemas before publishing. Events may land on Kafka without validation,
+      # causing silent consumer deserialization failures.
+
+      - alert: SchemaRegistryUnreachable
+        expr: |
+          schema_registry_health == 0
+        for: 3m
+        labels:
+          severity: warning
+          team: platform
+          category: schema
+        annotations:
+          summary: "AWS Glue Schema Registry is unreachable"
+          description: |
+            Schema Registry health check has been failing for 3+ minutes.
+            Producers are falling back to unvalidated event publishing.
+            Consumer deserialization errors may appear downstream.
+            Check AWS Glue service health and IAM permissions.
+          runbook: "https://runbooks.internal/schema-registry/unreachable"
+          dashboard: "https://grafana.internal/d/schema-registry-dashboard"
+
+      # ── 11. Redis circuit breaker open ───────────────────────────────────────
+      # An open circuit breaker on Redis means all Redis calls are short-circuiting.
+      # Cache lookups fail fast, driving all traffic to the database directly.
+      # Sustained circuit open will cause DB overload.
+
+      - alert: RedisCircuitBreakerOpen
+        expr: |
+          redis_circuit_breaker_state == 1
+        for: 1m
+        labels:
+          severity: critical
+          team: platform
+          category: cache
+        annotations:
+          summary: "Redis circuit breaker is OPEN for {{ $labels.service }}"
+          description: |
+            The Redis circuit breaker for {{ $labels.service }} is OPEN (state=1).
+            All cache lookups are short-circuiting to DB. This causes elevated
+            database load and may trigger DB connection pool exhaustion.
+            Check Redis cluster health, memory usage, and connection limits.
+          runbook: "https://runbooks.internal/redis/circuit-breaker-open"
+          dashboard: "https://grafana.internal/d/redis-dashboard"
+
+      # ── 12. Aurora replication lag high ──────────────────────────────────────
+      # Aurora read replicas are used for reporting and read-heavy query offloading.
+      # Lag > 30s means read replicas are serving stale data, which can cause
+      # settlement reporting discrepancies and reconciliation errors.
+
+      - alert: AuroraReplicationLagHigh
+        expr: |
+          aws_rds_aurora_replica_lag_seconds > 30
+        for: 5m
+        labels:
+          severity: warning
+          team: platform
+          category: database
+        annotations:
+          summary: "Aurora read replica lag exceeded 30 seconds"
+          description: |
+            Aurora read replica {{ $labels.db_instance_identifier }} replication lag
+            is {{ $value }}s (threshold: 30s). Read replicas are serving stale data.
+            Reporting queries and reconciliation may show incorrect figures.
+            Check Aurora cluster for write bottlenecks or replica capacity issues.
+          runbook: "https://runbooks.internal/aurora/replication-lag"
+          dashboard: "https://grafana.internal/d/aurora-dashboard"
+
+      # ── 13. Karpenter node provisioning failing ───────────────────────────────
+      # Karpenter auto-provisions EC2 nodes for burst traffic. If provisioning
+      # is stuck, pods remain in Pending state and payment processing capacity
+      # does not scale up to meet demand. This leads to latency spikes and
+      # eventual errors under high load.
+
+      - alert: KarpenterNodeProvisioningFailing
+        expr: |
+          (
+            sum(karpenter_nodes_terminating) by (nodepool)
+            - sum(karpenter_nodes_ready) by (nodepool)
+          ) > 0
+          AND
+          sum(kube_pod_status_phase{phase="Pending"}) > 5
+        for: 5m
+        labels:
+          severity: warning
+          team: platform
+          category: infrastructure
+        annotations:
+          summary: "Karpenter not provisioning nodes — pods stuck in Pending"
+          description: |
+            Karpenter has {{ $value }} pending pods that have not been scheduled
+            in 5+ minutes. Node provisioning may be failing due to:
+            - EC2 capacity constraints in the availability zone
+            - IAM role permission issues for Karpenter
+            - NodePool or EC2NodeClass misconfiguration
+            - AWS service quota limits
+            Check Karpenter controller logs and AWS EC2 capacity.
+          runbook: "https://runbooks.internal/karpenter/node-provisioning-failing"
+          dashboard: "https://grafana.internal/d/karpenter-dashboard"

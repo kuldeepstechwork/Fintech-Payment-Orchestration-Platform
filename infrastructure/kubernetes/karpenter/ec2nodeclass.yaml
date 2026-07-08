@@ -1,0 +1,53 @@
+# Karpenter EC2NodeClass — defines the node template for auto-provisioned EC2 instances
+# Requires: Karpenter installed in the cluster (helm install karpenter)
+# Requires: KarpenterNodeInstanceProfile IAM role (see karpenter.tf)
+
+apiVersion: karpenter.k8s.aws/v1beta1
+kind: EC2NodeClass
+metadata:
+  name: payment-platform
+spec:
+  amiFamily: AL2  # Amazon Linux 2, compatible with EKS
+
+  # Select subnets tagged for EKS nodes (private subnets only)
+  subnetSelectorTerms:
+    - tags:
+        karpenter.sh/discovery: payment-platform
+        Type: private
+
+  # Security groups for EKS worker nodes
+  securityGroupSelectorTerms:
+    - tags:
+        karpenter.sh/discovery: payment-platform
+        kubernetes.io/cluster/payment-platform: owned
+
+  # IAM instance profile (created in karpenter.tf)
+  instanceProfile: KarpenterNodeInstanceProfile
+
+  # IMDSv2 required — prevents SSRF attacks on metadata endpoint
+  metadataOptions:
+    httpEndpoint: enabled
+    httpProtocolIPv6: disabled
+    httpPutResponseHopLimit: 1
+    httpTokens: required  # IMDSv2 — no IMDSv1 fallback
+
+  # Block device configuration
+  blockDeviceMappings:
+    - deviceName: /dev/xvda
+      ebs:
+        volumeSize: 50Gi
+        volumeType: gp3
+        iops: 3000
+        throughput: 125
+        encrypted: true
+        deleteOnTermination: true
+
+  # User data: kubelet config and system tuning
+  userData: |
+    #!/bin/bash
+    /etc/eks/bootstrap.sh payment-platform \
+      --kubelet-extra-args '--max-pods=110 --system-reserved=cpu=250m,memory=1Gi,ephemeral-storage=1Gi'
+
+    # Kernel tuning for high-throughput networking
+    sysctl -w net.core.somaxconn=65535
+    sysctl -w net.ipv4.tcp_max_syn_backlog=65535
