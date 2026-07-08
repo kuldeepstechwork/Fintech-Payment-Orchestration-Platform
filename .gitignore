@@ -68,3 +68,8 @@ node_modules/
 # --- Misc build artifacts ---
 *.bak
 *.tmp
+
+# --- Personal/self-promotional material — kept locally, not in the public
+# repo a technical interviewer would review (resume bullets, LinkedIn drafts,
+# slide decks written for recruiters rather than engineers) ---
+docs/portfolio/
