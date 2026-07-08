@@ -1,6 +1,10 @@
 name: CD — Deploy to Environment
 
 on:
+  # Manual-only, deliberately — this project has no connected AWS account,
+  # and a portfolio repo should never auto-deploy on push. Trigger this
+  # explicitly (Actions tab -> "CD — Deploy to Environment" -> Run workflow)
+  # if that ever changes.
   workflow_dispatch:
     inputs:
       environment:
@@ -11,10 +15,6 @@ on:
       image_tag:
         description: "Docker image tag (commit SHA)"
         required: true
-
-  push:
-    branches:
-      - main   # Auto-deploy to staging on main push
 
 env:
   AWS_REGION: us-east-1

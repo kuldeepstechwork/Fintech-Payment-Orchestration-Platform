@@ -225,7 +225,11 @@ jobs:
     name: Build & Push — ${{ matrix.service }}
     runs-on: ubuntu-latest
     needs: [security-scan, integration-tests]
-    if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/develop'
+    # Disabled deliberately — this project has no connected AWS account or
+    # ECR registry, and a portfolio repo should never attempt to publish
+    # container images automatically on push. Re-enable (restore the ref
+    # check below) only once a real registry + AWS OIDC role are wired up.
+    if: false
     permissions:
       id-token: write   # OIDC for AWS authentication — no stored credentials
       contents: read
